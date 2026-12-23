@@ -7,6 +7,15 @@ from its section below.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-23
+
+### Fixed
+
+- The prompt before a link or file opens an app could cut off the end of the link, with
+  nothing to say there was more, and Ctrl+End didn't bring up the rest of a long one. An
+  app's reason for asking for access was cut off the same way. The prompt now makes room
+  for the text, and only text too long for its box has to be scrolled.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added
@@ -305,6 +314,7 @@ from its section below.
 - Apps signed by Anthropic and OpenAI are watched by default.
 - A one-line install, update and uninstall in PowerShell.
 
+[0.6.1]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.6.1
 [0.6.0]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.6.0
 [0.5.0]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.5.0
 [0.4.1]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.4.1
