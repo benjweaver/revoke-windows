@@ -58,9 +58,10 @@ public sealed partial class PromptWindow : Window
         {
             if (!answered) result.TrySetResult(false);
         };
+        // Runs after the first layout, and again if anything in the prompt changes height.
+        Root.SizeChanged += (_, e) => FitAndCenter(e.NewSize);
         Root.Loaded += (_, _) =>
         {
-            SizeAndCenter();
             if (DetailBox.Visibility == Visibility.Visible)
             {
                 DetailBox.Select(0, 0);
@@ -100,19 +101,18 @@ public sealed partial class PromptWindow : Window
         return window.result.Task;
     }
 
-    void SizeAndCenter()
+    /// <summary>Fits the window's client area, which leaves out the title bar and borders,
+    /// to the laid-out content, so nothing in the prompt is cut off.</summary>
+    void FitAndCenter(Size content)
     {
         var hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id);
         var scale = GetDpiForWindow(hwnd) / 96.0;
-        const double widthDip = 480;
-        Root.Measure(new Size(widthDip, double.PositiveInfinity));
-        var heightDip = Math.Clamp(Root.DesiredSize.Height + 48, 220, 620);
-        var width = (int)Math.Ceiling(widthDip * scale);
-        var height = (int)Math.Ceiling(heightDip * scale);
+        AppWindow.ResizeClient(new SizeInt32(
+            (int)Math.Ceiling(content.Width * scale), (int)Math.Ceiling(content.Height * scale)));
+        var size = AppWindow.Size;
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        var x = area.X + (area.Width - width) / 2;
-        var y = area.Y + (area.Height - height) / 2;
-        AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+        AppWindow.Move(new PointInt32(
+            area.X + (area.Width - size.Width) / 2, area.Y + (area.Height - size.Height) / 2));
     }
 
     void No_Click(object sender, RoutedEventArgs e) => Finish(false);

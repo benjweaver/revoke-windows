@@ -7,7 +7,11 @@
     <MicaBackdrop />
   </Window.SystemBackdrop>
 
-  <StackPanel x:Name="Root" Padding="24,20,24,20" Spacing="12">
+  <!-- The width is fixed so the text wraps the same way from the first layout. The window
+       opens wider than this, and a TextBox laid out at that width kept its one-line height
+       when the window narrowed, which hid the end of a link. -->
+  <StackPanel x:Name="Root" Width="480" HorizontalAlignment="Left" VerticalAlignment="Top"
+              Padding="24,20,24,20" Spacing="12">
     <TextBlock x:Name="HeaderText" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
 
     <TextBox x:Name="DetailBox"

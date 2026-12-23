@@ -7,6 +7,12 @@ from its section below.
 
 ## [Unreleased]
 
+### Fixed
+
+- The prompt before a link or file opens an app could cut off the end of the link, with
+  nothing to say there was more. It now makes room for the text, and only links too long
+  for its box have to be scrolled.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added
