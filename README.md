@@ -359,7 +359,8 @@ copies them into the guest, and runs the checks in the signed-in desktop session
 out-of-date admin helper opens the VM's UAC prompt for you to approve. The suite checks
 the provider host allowlist, the no-host VSCodium policy, local-network firewall rules,
 new executable paths after an update, a `.tmp` updater, a declined `revoke://request`,
-and a one-minute `--request` grant and its expiry. Installed app checks report a skip
+a one-minute `--request` grant and its expiry, **End now**, and a grant that runs out
+while Revoke is closed. Installed app checks report a skip
 when that app is absent; authenticated model calls still need a signed-in person to try
 them. Windows Firewall cannot attach a path rule to an updater running as `.tmp`, so
 that process's own connections remain outside the block.

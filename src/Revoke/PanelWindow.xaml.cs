@@ -145,36 +145,20 @@ public sealed partial class PanelWindow : Window
         var center = new PointInt32((anchor.left + anchor.right) / 2, (anchor.top + anchor.bottom) / 2);
         var area = DisplayArea.GetFromPoint(center, DisplayAreaFallback.Nearest).WorkArea;
         var scale = DpiAt(center) / 96.0;
-        var margin = (int)(12 * scale);
+        var margin = PanelPlacement.Margin(scale);
         var width = PanelGrid.WidthFor((area.Width - 2 * margin) / scale);
         Root.Width = width;
         Root.Measure(new Windows.Foundation.Size(width, double.PositiveInfinity));
-        var w = (int)Math.Ceiling(width * scale);
-        var h = Math.Min((int)Math.Ceiling(Root.DesiredSize.Height * scale), area.Height - 2 * margin);
-        int x, y;
-        if (anchor.left >= area.X + area.Width)
-        {
-            // Taskbar on the right.
-            x = area.X + area.Width - w - margin;
-            y = Math.Clamp(center.Y - h / 2, area.Y + margin, area.Y + area.Height - h - margin);
-        }
-        else if (anchor.right <= area.X)
-        {
-            // Taskbar on the left.
-            x = area.X + margin;
-            y = Math.Clamp(center.Y - h / 2, area.Y + margin, area.Y + area.Height - h - margin);
-        }
-        else
-        {
-            x = Math.Clamp(center.X - w / 2, area.X + margin, Math.Max(area.X, area.X + area.Width - w - margin));
-            // Taskbar at the top, or (usually) the bottom.
-            y = anchor.bottom <= area.Y ? area.Y + margin : area.Y + area.Height - h - margin;
-        }
+        var place = PanelPlacement.Place(
+            new(anchor.left, anchor.top, anchor.right - anchor.left, anchor.bottom - anchor.top),
+            new(area.X, area.Y, area.Width, area.Height),
+            margin, (int)Math.Ceiling(width * scale), (int)Math.Ceiling(Root.DesiredSize.Height * scale));
         // Windows 11 puts invisible resize borders around a bordered window, so the size
         // asked for is the client area's, and the frame goes around it.
         var frameW = AppWindow.Size.Width - AppWindow.ClientSize.Width;
         var frameH = AppWindow.Size.Height - AppWindow.ClientSize.Height;
-        AppWindow.MoveAndResize(new RectInt32(x - frameW / 2, Math.Max(area.Y, y) - frameH / 2, w + frameW, h + frameH));
+        AppWindow.MoveAndResize(new RectInt32(
+            place.X - frameW / 2, place.Y - frameH / 2, place.Width + frameW, place.Height + frameH));
     }
 
     /// <summary>What's wrong with the admin helper, when something is: stopped, out of date,

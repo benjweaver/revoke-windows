@@ -30,7 +30,7 @@ from its section below.
 
 - All Access is a **Revoke** button in each row, since it could only ever switch off.
 - Automatic stops also end local network and internet access given for a while.
-- The panel narrows on a small screen, and scrolls on one too short for it. App names
+- The panel narrows on a small screen, and scrolls on one too small for it. App names
   too long for their column end in an ellipsis.
 - The sentence about Windows Settings under the panel is gone: the column groups say it.
 
@@ -38,6 +38,8 @@ from its section below.
 
 - Access given for a while stayed on for good if Revoke quit before its time was up.
   Revoke now saves when it ends, and takes it back the next time it runs.
+- Opening the panel crashed Revoke on a screen narrower than the panel, such as a small
+  one at 200% scaling.
 - If switching Network or Internet off failed, Revoke forgot that the access was only
   for a while. It now keeps the deadline until the block is back.
 - The status said a watched app was running when it had quit but could still capture the

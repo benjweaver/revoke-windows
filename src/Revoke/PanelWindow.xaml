@@ -7,8 +7,9 @@
     <DesktopAcrylicBackdrop />
   </Window.SystemBackdrop>
 
-  <!-- On a screen too short for everything, the whole panel scrolls. -->
-  <ScrollViewer VerticalScrollBarVisibility="Auto" IsTabStop="False">
+  <!-- On a screen too small for everything, the whole panel scrolls. -->
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                HorizontalScrollMode="Auto" IsTabStop="False">
   <Grid x:Name="Root" Padding="16" RowSpacing="12" KeyDown="Root_KeyDown">
     <Grid.Resources>
       <ResourceDictionary>
