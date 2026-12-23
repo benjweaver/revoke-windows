@@ -14,7 +14,7 @@ built natively with WinUI 3.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/revoke-windows-grid-dark.png">
-    <img src="docs/screenshots/revoke-windows-grid.png" width="581" alt="Revoke's panel with watched apps and switches for Network, Internet, and All Access.">
+    <img src="docs/screenshots/revoke-windows-grid.png" width="581" alt="Revoke's panel: ChatGPT, Claude, and GitHub Copilot are watched and stopped, with columns grouped into Privacy (Screen, Camera, Mic, and Location) and Set by Revoke (Startup, Service, Links, Network, and Internet), and a Revoke button in each row.">
   </picture>
 </p>
 <p align="center">
