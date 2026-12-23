@@ -7,6 +7,8 @@ from its section below.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Added
 
 - Access you gave for a while, by saying yes when an app asked, no longer looks like a
@@ -303,6 +305,7 @@ from its section below.
 - Apps signed by Anthropic and OpenAI are watched by default.
 - A one-line install, update and uninstall in PowerShell.
 
+[0.6.0]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.6.0
 [0.5.0]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.5.0
 [0.4.1]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.4.1
 [0.4.0]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.4.0
