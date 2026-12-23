@@ -10,8 +10,9 @@ from its section below.
 ### Fixed
 
 - The prompt before a link or file opens an app could cut off the end of the link, with
-  nothing to say there was more. It now makes room for the text, and only links too long
-  for its box have to be scrolled.
+  nothing to say there was more, and Ctrl+End didn't bring up the rest of a long one. An
+  app's reason for asking for access was cut off the same way. The prompt now makes room
+  for the text, and only text too long for its box has to be scrolled.
 
 ## [0.6.0] - 2026-12-23
 
