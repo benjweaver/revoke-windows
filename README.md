@@ -31,7 +31,9 @@ and every process it started: Claude Code sessions, Codex's helpers, MCP servers
 whatever those ran.
 
 One row per watched app, one switch per column. A switch is orange while access is on.
-The tray lock is open while any watched app is running or can capture the screen.
+The tray lock is open while any watched app is running or can capture the screen. To have
+it close once they stop, even if one may still capture the screen, set **Tray lock opens**
+in Settings to **Only while running**.
 
 | Column | On means | Switching off |
 |---|---|---|
@@ -58,15 +60,15 @@ is running. It keeps the old blocks in place during the update. If the helper ca
 repair a block, the panel warns that access is not fully blocked and retries;
 switching the column off retries immediately.
 
-The WATCHED header has a switch for each column. It is on if any watched app has
-that switch on; switching it off applies to every watched app. Switching it back on
+The **All watched apps** row has a switch for each column. It is on if any watched app has
+that switch on, with its knob in the middle and a count under it when only some do; switching it off applies to every watched app. Switching it back on
 restores directly controllable access, or opens Windows Settings for privacy access.
-The Running header only stops apps; clicking it while off never launches them.
+Its Running switch only stops apps; clicking it while off never launches them.
 
-**All Access**, at the right of each row, switches off every revocable access switch
-for that app while leaving Running untouched. Its WATCHED header switch does the same
-for every watched app. It is on if any revocable access is on; clicking it while off
-does nothing. Service revocation still asks for confirmation when configured.
+**Revoke**, the button at the right of each row, switches off every access switch for
+that app while leaving Running as it is. The one in the top row does the same for every
+watched app. It's there only while there's something to switch off. Stopping a service
+still asks first, unless you've switched that off.
 
 Switching Running on in an app row opens the app. Switching a privacy column back on opens Settings,
 where only you can grant access.
@@ -87,8 +89,10 @@ to it; Codex starts its own. If one runs anyway while its app isn't open (an upd
 start it before Revoke sets it back), Revoke stops it.
 
 **Revoke all watched** does every column for every watched app, stopping them included,
-behind one admin prompt. Apps signed by Anthropic and OpenAI are watched by default; any
-other app with a window open can be added in Settings. A watched program that only runs
+behind one admin prompt. Claude, ChatGPT, Cursor, Windsurf and Devin
+Desktop, Zed, VS Code, VSCodium, Void, Kiro, Trae and Trae CN, Google Antigravity (and
+Antigravity IDE), DeepSeek's apps, CodeBuddy, and the GitHub Copilot app are watched by
+default; any other app with a window open can be added in Settings. A watched program that only runs
 because another watched app started it (Codex's node and code-mode helpers, Claude Code
 inside Claude) shows in that app's row, and stops with it. A line under an app's name
 says what it is when its name doesn't, like "Includes Codex" under ChatGPT.
@@ -119,8 +123,10 @@ It can also act automatically, if you turn these on in Settings:
 - **when you lock the PC or it sleeps.**
 
 Automatic stops also switch Links off, so nothing can open an app that was stopped
-behind your back. They leave service startup settings and firewall rules alone, and use
-the installed helper for service stops that need admin rights, without a UAC prompt.
+behind your back. They also end local network or internet access you gave for a while.
+Otherwise they leave service startup settings and firewall rules alone, unless you turn on
+**Limit the internet on automatic stops too** in Settings. What needs admin rights goes
+through the installed helper, without a UAC prompt.
 
 ### Asking for access
 
@@ -138,6 +144,11 @@ process where it can; a link may only carry an unverified app name, which the pr
 labels as such. With the admin helper running, a network or Internet grant lasts for
 the requested time (up to four hours), and Revoke retries if the helper is unavailable
 when it expires. Without the helper, the prompt says the grant has no automatic end.
+
+While access is on for now, the panel says so: the switch shows a clock and the time left,
+and a strip at the top lists everything that's on for now. **End now** there, or switching
+the switch off, takes it back without waiting. Revoke has to be running to take access
+back; if it quits first, it does so the next time it runs.
 
 Everything Revoke does is logged, in `%LOCALAPPDATA%\Revoke\Revoke.log`: each change,
 each automatic stop, and each link it stood in for, with what you answered.
@@ -348,7 +359,8 @@ copies them into the guest, and runs the checks in the signed-in desktop session
 out-of-date admin helper opens the VM's UAC prompt for you to approve. The suite checks
 the provider host allowlist, the no-host VSCodium policy, local-network firewall rules,
 new executable paths after an update, a `.tmp` updater, a declined `revoke://request`,
-and a one-minute `--request` grant and its expiry. Installed app checks report a skip
+a one-minute `--request` grant and its expiry, **End now**, and a grant that runs out
+while Revoke is closed. Installed app checks report a skip
 when that app is absent; authenticated model calls still need a signed-in person to try
 them. Windows Firewall cannot attach a path rule to an updater running as `.tmp`, so
 that process's own connections remain outside the block.

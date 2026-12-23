@@ -2,6 +2,8 @@ using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -16,14 +18,15 @@ namespace Revoke;
 /// <summary>The panel above the tray icon: one switch per app and column.</summary>
 public sealed partial class PanelWindow : Window
 {
-    static double PanelWidth => PanelGrid.MinimumWidth;
     const double ColumnWidth = PanelGrid.ColumnWidth;
-    const string AllAccessTip = "Switch off every access switch for this app, leaving Running as it is. When all access is off, clicking does nothing.";
-    readonly Dictionary<Pane, CellView> columnCells = [];
-    readonly CellView allWatchedAccess;
+    const string RevokeTip = "Switches off every access switch the app has, Links, Service, and Internet included. Running stays as it is.";
+    readonly Dictionary<Pane, (CellView Cell, TextBlock Count)> columnCells = [];
+    readonly Button revokeWatched;
+    readonly TextBlock watchedTitle = new() { TextTrimming = TextTrimming.CharacterEllipsis };
+    readonly TextBlock watchedNote = new() { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
     Grid watchedHeader = null!;
 
-    static readonly (Pane Pane, string Glyph, string Short, string Tip)[] Panes =
+    static readonly (Pane Pane, string Glyph, string Short, string Tip)[] PaneTitles =
     [
         (Pane.Running, "\uE768", "Running", "Running: the app and its helpers"),
         (Pane.Startup, "\uE7E8", "Startup", "Opens when you sign in, as in Task Manager's Startup apps"),
@@ -37,9 +40,17 @@ public sealed partial class PanelWindow : Window
         (Pane.Internet, "\uE774", "Internet", "Internet: lets the app reach anywhere on the internet. Off, Revoke blocks public TCP and UDP addresses except those resolved for its provider's hosts and hosts added in Settings. DNS and other protocols remain open."),
     ];
 
+    /// <summary>In the order the panel shows them.</summary>
+    static readonly (Pane Pane, string Glyph, string Short, string Tip)[] Panes =
+        PanelGrid.Columns.Select(pane => PaneTitles.Single(t => t.Pane == pane)).ToArray();
+
     readonly Controller controller;
     readonly Dictionary<Client, RowView> rows = [];
+    readonly Dictionary<(Client, Pane), ForNowView> forNow = [];
     readonly Dictionary<string, BitmapImage> images = [];
+    List<(Client, Pane)> forNowOrder = [];
+    List<string> keyItems = [];
+    Activity? announced;
     List<string> order = [];
     TrayIcon.RECT anchor;
     DateTime hiddenAt;
@@ -49,8 +60,9 @@ public sealed partial class PanelWindow : Window
     {
         this.controller = controller;
         InitializeComponent();
-        Root.Width = Root.MinWidth = PanelWidth;
-        allWatchedAccess = new CellView(this, "All Access");
+        Root.Width = PanelGrid.PreferredWidth;
+        revokeWatched = RevokeButton("all watched apps", null);
+        BuildGroupTitles();
         BuildColumnTitles();
         BuildWatchedHeader();
 
@@ -133,34 +145,20 @@ public sealed partial class PanelWindow : Window
         var center = new PointInt32((anchor.left + anchor.right) / 2, (anchor.top + anchor.bottom) / 2);
         var area = DisplayArea.GetFromPoint(center, DisplayAreaFallback.Nearest).WorkArea;
         var scale = DpiAt(center) / 96.0;
-        Root.Measure(new Windows.Foundation.Size(PanelWidth, double.PositiveInfinity));
-        var w = (int)Math.Ceiling(PanelWidth * scale);
-        var h = Math.Min((int)Math.Ceiling(Root.DesiredSize.Height * scale), area.Height);
-        var margin = (int)(12 * scale);
-        int x, y;
-        if (anchor.left >= area.X + area.Width)
-        {
-            // Taskbar on the right.
-            x = area.X + area.Width - w - margin;
-            y = Math.Clamp(center.Y - h / 2, area.Y + margin, area.Y + area.Height - h - margin);
-        }
-        else if (anchor.right <= area.X)
-        {
-            // Taskbar on the left.
-            x = area.X + margin;
-            y = Math.Clamp(center.Y - h / 2, area.Y + margin, area.Y + area.Height - h - margin);
-        }
-        else
-        {
-            x = Math.Clamp(center.X - w / 2, area.X + margin, Math.Max(area.X, area.X + area.Width - w - margin));
-            // Taskbar at the top, or (usually) the bottom.
-            y = anchor.bottom <= area.Y ? area.Y + margin : area.Y + area.Height - h - margin;
-        }
+        var margin = PanelPlacement.Margin(scale);
+        var width = PanelGrid.WidthFor((area.Width - 2 * margin) / scale);
+        Root.Width = width;
+        Root.Measure(new Windows.Foundation.Size(width, double.PositiveInfinity));
+        var place = PanelPlacement.Place(
+            new(anchor.left, anchor.top, anchor.right - anchor.left, anchor.bottom - anchor.top),
+            new(area.X, area.Y, area.Width, area.Height),
+            margin, (int)Math.Ceiling(width * scale), (int)Math.Ceiling(Root.DesiredSize.Height * scale));
         // Windows 11 puts invisible resize borders around a bordered window, so the size
         // asked for is the client area's, and the frame goes around it.
         var frameW = AppWindow.Size.Width - AppWindow.ClientSize.Width;
         var frameH = AppWindow.Size.Height - AppWindow.ClientSize.Height;
-        AppWindow.MoveAndResize(new RectInt32(x - frameW / 2, Math.Max(area.Y, y) - frameH / 2, w + frameW, h + frameH));
+        AppWindow.MoveAndResize(new RectInt32(
+            place.X - frameW / 2, place.Y - frameH / 2, place.Width + frameW, place.Height + frameH));
     }
 
     /// <summary>What's wrong with the admin helper, when something is: stopped, out of date,
@@ -202,8 +200,11 @@ public sealed partial class PanelWindow : Window
         Activity.Text = view.Activity is { Text.Length: > 0 } a ? $"{a.At:t} · {a.Text}" : "";
         Activity.Style = Find(view.Activity?.IsError == true ? "ActivityError" : "Activity");
         SetTip(Activity, Activity.Text);
-        Footnote.Text = "Switching camera, microphone, location, or screen capture on opens Settings, because only you can grant access there."
-            + (view.HelperInstalled ? "" : " Services and firewall rules ask for admin, unless you install the helper in Settings.");
+        // Only the color says a line is an error, so a screen reader hears it in words.
+        AutomationProperties.SetName(Activity, view.Activity?.IsError == true ? $"Failed: {Activity.Text}" : Activity.Text);
+        Announce(view.Activity);
+        Footnote.Visibility = view.HelperInstalled ? Visibility.Collapsed : Visibility.Visible;
+        RenderForNow(snapshot, view.Busy);
 
         // Sections and rows, rebuilt only when the set or order changes, so a switch with
         // keyboard focus keeps it across the updates every couple of seconds.
@@ -242,18 +243,26 @@ public sealed partial class PanelWindow : Window
                 });
             }
         }
-        watchedHeader.Visibility = Visibility.Visible;
-        foreach (var (pane, cell) in columnCells)
+        var any = snapshot.Watched.Count > 0;
+        watchedTitle.Text = any ? "All watched apps" : "Watched";
+        watchedNote.Text = snapshot.Watched.Count == 1 ? "Switches act on the one app" : $"Switches act on all {snapshot.Watched.Count}";
+        watchedNote.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var (pane, (cell, countText)) in columnCells)
         {
-            cell.Root.Visibility = snapshot.Watched.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-            cell.Update(new Cell(snapshot.Watched.Any(r => r.IsOn(pane)), false, true, false, false,
-                pane == Pane.Running ? "Stop all watched apps. When none are running, clicking does nothing."
-                : $"Switch {Model.Title(pane).ToLowerInvariant()} for all watched apps. Privacy access opens Windows Settings when switched on."),
-                "watched apps", view.Busy, false);
+            var (on, total) = PanelGrid.Count(snapshot.Watched, pane);
+            var mixed = on > 0 && on < total;
+            cell.Root.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+            cell.Update(new Cell(on > 0, false, total > 0, false, false,
+                total == 0 ? $"{Model.Title(pane)} doesn't apply to any watched app."
+                : pane == Pane.Running ? "Stop all watched apps. When none are running, clicking does nothing."
+                : $"Switch {Model.Title(pane).ToLowerInvariant()} for all watched apps."
+                    + (Model.CapabilityOf(pane) is null ? "" : " Switching it on opens Windows Settings.")),
+                "all watched apps", view.Busy, false, mixed ? $"On for {on} of {total} apps" : null);
+            countText.Text = mixed ? $"{on} of {total}" : "";
         }
-        allWatchedAccess.Root.Visibility = snapshot.Watched.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        allWatchedAccess.Update(AccessCell(snapshot.Watched.Any(PanelGrid.AllAccessOn)) with
-            { Help = "Switch off every access switch for all watched apps, leaving Running as it is. When all access is off, clicking does nothing." }, "watched apps", view.Busy, false);
+        UpdateRevoke(revokeWatched, snapshot.Watched.Any(PanelGrid.HasAccess), "all watched apps", view.Busy);
+        revokeWatched.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+        RenderKey(snapshot);
         updating = false;
         if (IsShown) Place();
     }
@@ -266,8 +275,197 @@ public sealed partial class PanelWindow : Window
             Margin = new Thickness(8, 8, 8, 4),
             Style = Find("SectionTitle"),
         };
+        AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level2);
         SetTip(title, tip);
         return title;
+    }
+
+    /// <summary>Says the last thing Revoke did through a screen reader: the panel shows it in
+    /// a line at the bottom, far from the switch that was pressed.</summary>
+    void Announce(Activity? activity)
+    {
+        if (activity == announced) return;
+        announced = activity;
+        if (!IsShown || activity is not { Text.Length: > 0 }) return;
+        FrameworkElementAutomationPeer.CreatePeerForElement(Activity)?.RaiseNotificationEvent(
+            AutomationNotificationKind.ActionCompleted,
+            activity.IsError ? AutomationNotificationProcessing.ImportantMostRecent : AutomationNotificationProcessing.MostRecent,
+            activity.IsError ? $"Failed: {activity.Text}" : activity.Text, "RevokeActivity");
+    }
+
+    /// <summary>Everything that's on only for now, soonest to end first.</summary>
+    void RenderForNow(Snapshot snapshot, bool busy)
+    {
+        var now = DateTimeOffset.Now;
+        var items = snapshot.AllRows
+            .SelectMany(row => row.Cells.Where(c => c.Value.Until > now).Select(c => (Row: row, Pane: c.Key, Until: c.Value.Until!.Value)))
+            .OrderBy(i => i.Until).ThenBy(i => i.Row.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(i => i.Pane)
+            .ToList();
+        foreach (var item in items)
+        {
+            var key = (item.Row.Client, item.Pane);
+            if (!forNow.TryGetValue(key, out var view)) forNow[key] = view = new ForNowView(this, item.Row.Client, item.Pane);
+            view.Update(item.Row, item.Until, now, busy);
+        }
+        var order = items.Select(i => (i.Row.Client, i.Pane)).ToList();
+        foreach (var gone in forNow.Keys.Except(order).ToList()) forNow.Remove(gone);
+        // Rebuilt only when the set changes, so End now keeps the keyboard's focus.
+        if (!order.SequenceEqual(forNowOrder))
+        {
+            forNowOrder = order;
+            ForNowList.Children.Clear();
+            foreach (var key in order) ForNowList.Children.Add(forNow[key].Root);
+        }
+        ForNow.Visibility = order.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>What the shapes in the grid mean, beyond a switch that's on or off.</summary>
+    void RenderKey(Snapshot snapshot)
+    {
+        var cells = snapshot.AllRows.SelectMany(r => r.Cells.Values).ToList();
+        var items = new List<string>();
+        if (cells.Any(c => c.Until is not null)) items.Add("On for now");
+        if (Panes.Any(p => PanelGrid.Count(snapshot.Watched, p.Pane) is var (on, total) && on > 0 && on < total)) items.Add("On for some");
+        if (cells.Any(c => c.InUse)) items.Add("In use now");
+        if (cells.Any(c => c.Active == true)) items.Add("Service running");
+        if (cells.Any(c => c.Active == false)) items.Add("Service stopped");
+        if (cells.Any(c => c.Caution)) items.Add("Kept stopped");
+        if (cells.Any(c => c.Stale)) items.Add("Block incomplete");
+        if (cells.Any(c => !c.Enabled)) items.Add("Doesn't apply");
+        if (items.SequenceEqual(keyItems)) return;
+        keyItems = items;
+        Key.Children.Clear();
+        foreach (var item in items)
+        {
+            FrameworkElement sample = item switch
+            {
+                "On for now" => TimedPill("38m"),
+                "On for some" => MixedPill(),
+                "In use now" => InUseDot(),
+                "Service running" => new Ellipse { Width = 8, Height = 8, Fill = RunningFill() },
+                "Service stopped" => new Ellipse { Width = 8, Height = 8, StrokeThickness = 1.5, Style = Find("StoppedRing") },
+                "Doesn't apply" => new TextBlock { Text = "–", Style = Find("SecondaryText") },
+                _ => new FontIcon { Glyph = "\uE7BA", FontSize = 11, Style = Find("Caution") },
+            };
+            sample.VerticalAlignment = VerticalAlignment.Center;
+            var entry = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+            entry.Children.Add(sample);
+            entry.Children.Add(new TextBlock { Text = item, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Style = Find("SecondaryText") });
+            Raw(entry);
+            Key.Children.Add(entry);
+        }
+        Key.Visibility = items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Leaves an element, and what's in it, out of what a screen reader stops on.</summary>
+    static void Raw(DependencyObject element)
+    {
+        AutomationProperties.SetAccessibilityView(element, AccessibilityView.Raw);
+        if (element is Panel panel) foreach (var child in panel.Children) Raw(child);
+        if (element is Border { Child: { } inner }) Raw(inner);
+    }
+
+    static SolidColorBrush RunningFill() => new(Color.FromArgb(255, 0x16, 0xC6, 0x0C));
+
+    static Ellipse InUseDot() => new() { Width = 8, Height = 8, Fill = new SolidColorBrush(Color.FromArgb(255, 0xE8, 0x11, 0x23)) };
+
+    /// <summary>On for now: a clock and the time left, drawn over a switch.</summary>
+    Border TimedPill(string left)
+    {
+        var content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 2,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        };
+        content.Children.Add(new FontIcon { Glyph = "\uE823", FontSize = 9, Style = Find("ForNowIcon") });
+        content.Children.Add(new TextBlock { Text = left, FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Style = Find("ForNowLabel") });
+        return new Border
+        {
+            Width = 48, Height = 22, CornerRadius = new CornerRadius(11), Style = Find("ForNowPill"), Child = content,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        };
+    }
+
+    /// <summary>On for some of the apps a switch covers: the knob sits in the middle.</summary>
+    static Border MixedPill()
+    {
+        var knob = new Grid { Width = 14, Height = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        knob.Children.Add(new Ellipse { Fill = new SolidColorBrush(Colors.White) });
+        knob.Children.Add(new Rectangle { Width = 7, Height = 2, Fill = new SolidColorBrush(Color.FromArgb(255, 0x40, 0x40, 0x40)) });
+        return new Border
+        {
+            Width = 40, Height = 20, CornerRadius = new CornerRadius(10), Child = knob,
+            Background = new SolidColorBrush(Color.FromArgb(255, 0xF7, 0x63, 0x0C)),
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        };
+    }
+
+    /// <summary>A button, not a switch, since it only ever takes access away.</summary>
+    Button RevokeButton(string appName, Client? client)
+    {
+        var button = new Button
+        {
+            Content = "Revoke", FontSize = 11, Padding = new Thickness(4, 3, 4, 4), MinWidth = 0,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        };
+        AutomationProperties.SetName(button, $"Revoke all access for {appName}");
+        button.Click += (_, _) => RevokeAccess(client);
+        Grid.SetColumn(button, PanelGrid.ColumnCount);
+        return button;
+    }
+
+    /// <summary>With nothing to take away the button isn't drawn, so the column is empty
+    /// except where there's something to do. It keeps its place and its name.</summary>
+    static void UpdateRevoke(Button button, bool hasAccess, string appName, bool busy)
+    {
+        button.IsEnabled = hasAccess && !busy;
+        button.Opacity = hasAccess ? 1 : 0;
+        AutomationProperties.SetName(button, $"Revoke all access for {appName}");
+        var help = hasAccess ? $"Switches off every access switch for {appName}, Links, Service, and Internet included. Running stays as it is."
+            : $"All access is off for {appName}.";
+        SetTip(button, help);
+        AutomationProperties.SetHelpText(button, help);
+    }
+
+    async void RevokeAccess(Client? client)
+    {
+        var targets = (client is null ? controller.View.Snapshot.Watched
+            : controller.View.Snapshot.AllRows.Where(r => r.Client == client)).ToList();
+        if (targets.Count == 0 || !await ConfirmStoppingServices(targets)) return;
+        await controller.ActAsync(m => m.Revoke(targets.Select(r => r.Client).ToList(), PanelGrid.AccessPanes, null, allowAdmin: true));
+    }
+
+    /// <summary>Which columns behave alike, named above them.</summary>
+    void BuildGroupTitles()
+    {
+        GroupTitles.BorderThickness = new Thickness(1, 0, 1, 0);
+        AddColumns(GroupTitles);
+        var column = 1;
+        foreach (var group in PanelGrid.Groups)
+        {
+            if (group.Title.Length > 0)
+            {
+                var text = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                text.Children.Add(new TextBlock { Text = group.Title, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Bottom });
+                text.Children.Add(new TextBlock { Text = group.Note, FontSize = 11, VerticalAlignment = VerticalAlignment.Bottom, Style = Find("SecondaryText") });
+                // One heading per group, for a screen reader's jump between headings.
+                Raw(text);
+                var title = new GroupPanel { Margin = new Thickness(4, 0, 4, 0), RowSpacing = 4 };
+                title.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                title.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                title.Children.Add(text);
+                var line = new Border { Style = Find("GroupLine") };
+                Grid.SetRow(line, 1);
+                title.Children.Add(line);
+                AutomationProperties.SetName(title, $"{group.Title}: {group.Note}");
+                AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level2);
+                SetTip(title, group.Tip);
+                Grid.SetColumn(title, column);
+                Grid.SetColumnSpan(title, group.Panes.Count);
+                GroupTitles.Children.Add(title);
+            }
+            column += group.Panes.Count;
+        }
     }
 
     void BuildColumnTitles()
@@ -285,107 +483,84 @@ public sealed partial class PanelWindow : Window
             stack.Opacity = 0.7;
             Columns.Children.Add(stack);
         }
-        var accessTitle = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Spacing = 2, Opacity = 0.7 };
-        // A single 16 × 14 icon: two stacked switches, with opposing knobs.
-        // PathIcon inherits the same foreground and theme behavior as the other icons.
-        var switches = new PathIcon
-        {
-            Width = 16,
-            Height = 14,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Data = new GeometryGroup
-            {
-                Children =
-                {
-                    SwitchOutline(0), SwitchOutline(8),
-                    new EllipseGeometry { Center = new Windows.Foundation.Point(3.5, 3), RadiusX = 1.5, RadiusY = 1.5 },
-                    new EllipseGeometry { Center = new Windows.Foundation.Point(12.5, 11), RadiusX = 1.5, RadiusY = 1.5 },
-                },
-            },
-        };
-        accessTitle.Children.Add(switches);
-        accessTitle.Children.Add(new TextBlock { Text = "All Access", FontSize = 11 });
-        SetTip(accessTitle, AllAccessTip);
-        Grid.SetColumn(accessTitle, PanelGrid.ColumnCount);
-        Columns.Children.Add(accessTitle);
+        var revokeTitle = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Spacing = 2, Opacity = 0.7 };
+        revokeTitle.Children.Add(new FontIcon { Glyph = "\uE7A7", FontSize = 14 });
+        revokeTitle.Children.Add(new TextBlock { Text = "Revoke", FontSize = 11 });
+        SetTip(revokeTitle, RevokeTip);
+        Grid.SetColumn(revokeTitle, PanelGrid.ColumnCount);
+        Columns.Children.Add(revokeTitle);
     }
-
-    static PathGeometry SwitchOutline(double top)
-    {
-        PathFigure Capsule(double inset)
-        {
-            var radius = 3 - inset;
-            var y = top + inset;
-            var bottom = top + 6 - inset;
-            return new PathFigure
-            {
-                StartPoint = new Windows.Foundation.Point(3, y),
-                IsClosed = true,
-                Segments =
-                {
-                    new LineSegment { Point = new Windows.Foundation.Point(13, y) },
-                    new ArcSegment { Point = new Windows.Foundation.Point(13, bottom), Size = new Windows.Foundation.Size(radius, radius), SweepDirection = SweepDirection.Clockwise },
-                    new LineSegment { Point = new Windows.Foundation.Point(3, bottom) },
-                    new ArcSegment { Point = new Windows.Foundation.Point(3, y), Size = new Windows.Foundation.Size(radius, radius), SweepDirection = SweepDirection.Clockwise },
-                },
-            };
-        }
-        return new PathGeometry { FillRule = FillRule.EvenOdd, Figures = { Capsule(0), Capsule(1) } };
-    }
-
-    static Cell AccessCell(bool on) => new(on, false, true, false, false, AllAccessTip);
 
     void BuildWatchedHeader()
     {
         // Match row borders and padding so every switch shares the same center.
-        watchedHeader = new Grid { Padding = new Thickness(8, 6, 8, 6), BorderThickness = new Thickness(1) };
+        watchedHeader = new GroupPanel
+        {
+            Padding = new Thickness(8, 6, 8, 2), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
+            Style = Find("WatchedRow"),
+        };
+        AutomationProperties.SetName(watchedHeader, "All watched apps");
         AddColumns(watchedHeader);
-        watchedHeader.Children.Add(SectionTitle("WATCHED", "Column switches apply to every watched app."));
+        var app = new Grid { ColumnSpacing = 10, VerticalAlignment = VerticalAlignment.Center };
+        app.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+        app.ColumnDefinitions.Add(new ColumnDefinition());
+        var stack = new FontIcon { Glyph = "\uE81E", FontSize = 18, Style = Find("SecondaryIcon") };
+        Raw(stack);
+        app.Children.Add(stack);
+        var text = new StackPanel();
+        watchedTitle.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        watchedNote.Style = Find("SecondaryText");
+        text.Children.Add(watchedTitle);
+        text.Children.Add(watchedNote);
+        Grid.SetColumn(text, 1);
+        app.Children.Add(text);
+        SetTip(app, "Apps Revoke looks after: Revoke all watched and the automatic options cover them. Right-click one to stop watching it, or choose in Settings.");
+        watchedHeader.Children.Add(app);
         for (var i = 0; i < Panes.Length; i++)
         {
             var pane = Panes[i].Pane;
             var cell = new CellView(this, Model.Title(pane));
-            cell.Switch.Toggled += (_, _) => AggregateToggled(pane, cell.Switch, null);
-            Grid.SetColumn(cell.Root, i + 1);
-            watchedHeader.Children.Add(cell.Root);
-            columnCells[pane] = cell;
+            cell.Switch.Toggled += (_, _) => ColumnToggled(pane, cell.Switch);
+            // Under a switch that's on for some apps and off for others, for how many.
+            var count = new TextBlock { FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, Style = Find("SecondaryText") };
+            Raw(count);
+            var column = new StackPanel();
+            column.Children.Add(cell.Root);
+            column.Children.Add(count);
+            Grid.SetColumn(column, i + 1);
+            watchedHeader.Children.Add(column);
+            columnCells[pane] = (cell, count);
         }
-        allWatchedAccess.Switch.Toggled += (_, _) => AggregateToggled(null, allWatchedAccess.Switch, null);
-        Grid.SetColumn(allWatchedAccess.Root, PanelGrid.ColumnCount);
-        watchedHeader.Children.Add(allWatchedAccess.Root);
+        revokeWatched.VerticalAlignment = VerticalAlignment.Top;
+        revokeWatched.Margin = new Thickness(0, 4, 0, 0);
+        watchedHeader.Children.Add(revokeWatched);
     }
 
-    async void AggregateToggled(Pane? pane, ToggleSwitch toggle, Client? client)
+    async void ColumnToggled(Pane pane, ToggleSwitch toggle)
     {
         if (updating) return;
         var on = toggle.IsOn;
-        if (on && (pane is null || pane == Pane.Running))
+        if (on && pane == Pane.Running)
         {
             updating = true;
             toggle.IsOn = false;
             updating = false;
             return;
         }
-        var targets = (client is null ? controller.View.Snapshot.Watched
-            : controller.View.Snapshot.AllRows.Where(r => r.Client == client)).ToList();
-        if (!on && (pane is null || pane == Pane.Service) && !await ConfirmStoppingServices(targets))
+        var targets = controller.View.Snapshot.Watched;
+        if (!on && pane == Pane.Service && !await ConfirmStoppingServices(targets))
         {
             Render(controller.View);
             return;
         }
         await controller.ActAsync(m =>
         {
-            if (!on) return m.Revoke(targets.Select(r => r.Client).ToList(),
-                pane is { } p ? [p] : PanelGrid.AccessPanes, null, allowAdmin: true);
-            else
-            {
-                // Open a privacy settings page once, even for several watched apps.
-                var eligible = targets.Where(r => r.Cells.TryGetValue(pane!.Value, out var c) && c.Enabled).ToList();
-                if (pane is Pane.Screen or Pane.Camera or Pane.Microphone or Pane.Location)
-                    eligible = targets.Take(1).ToList();
-                var results = eligible.Select(row => m.Set(row.Client, pane!.Value, true)).ToList();
-                return Revoke.Core.Activity.Now(string.Join("; ", results.Select(r => r.Text)), results.Any(r => r.IsError));
-            }
+            if (!on) return m.Revoke(targets.Select(r => r.Client).ToList(), [pane], null, allowAdmin: true);
+            // Open a privacy settings page once, even for several watched apps.
+            var eligible = targets.Where(r => r.Cells.TryGetValue(pane, out var c) && c.Enabled).ToList();
+            if (Model.CapabilityOf(pane) is not null) eligible = eligible.Take(1).ToList();
+            var results = eligible.Select(row => m.Set(row.Client, pane, true)).ToList();
+            return Revoke.Core.Activity.Now(string.Join("; ", results.Select(r => r.Text)), results.Any(r => r.IsError));
         });
     }
 
@@ -512,7 +687,7 @@ public sealed partial class PanelWindow : Window
     /// <summary>One app's row, kept across updates.</summary>
     sealed class RowView
     {
-        public Grid Root { get; } = new() { Padding = new Thickness(8, 6, 8, 6), CornerRadius = new CornerRadius(4), BorderThickness = new Thickness(1) };
+        public Grid Root { get; } = new GroupPanel { Padding = new Thickness(8, 6, 8, 6), CornerRadius = new CornerRadius(4), BorderThickness = new Thickness(1) };
         readonly Image icon = new() { Width = 24, Height = 24 };
         readonly Border glyph = new() { Width = 24, Height = 24, CornerRadius = new CornerRadius(4) };
         readonly TextBlock letter = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontSize = 12 };
@@ -521,7 +696,7 @@ public sealed partial class PanelWindow : Window
         // Like Task Manager's: for an app, or a helper it left behind, running with no window to close.
         readonly MenuFlyoutItem endTask = new() { Text = "End task", Icon = new FontIcon { Glyph = "\uE71A" } };
         readonly Dictionary<Pane, CellView> cells = [];
-        readonly CellView allAccess;
+        readonly Button revoke;
         readonly PanelWindow panel;
         readonly MenuFlyoutItem watch = new() { Text = "Watch", Icon = new FontIcon { Glyph = "\uE7B3" } };
         readonly MenuFlyoutItem hide = new() { Text = "Hide from this list", Icon = new FontIcon { Glyph = "\uED1A" } };
@@ -530,21 +705,27 @@ public sealed partial class PanelWindow : Window
         public RowView(PanelWindow panel, Client client)
         {
             this.panel = panel;
-            allAccess = new CellView(panel, "All Access");
+            revoke = panel.RevokeButton("", client);
             Root.Style = panel.Find("RowCard");
             detail.Style = panel.Find("SecondaryText");
             glyph.Style = panel.Find("RowGlyph");
             glyph.Child = letter;
             AddColumns(Root);
 
-            var app = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+            // A grid, so a long name is cut short with an ellipsis rather than by the switches.
+            var app = new Grid { ColumnSpacing = 10, VerticalAlignment = VerticalAlignment.Center };
+            app.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            app.ColumnDefinitions.Add(new ColumnDefinition());
             var icons = new Grid();
             icons.Children.Add(glyph);
             icons.Children.Add(icon);
+            // The name beside it says the same.
+            Raw(icons);
             app.Children.Add(icons);
             var text = new StackPanel();
             text.Children.Add(name);
             text.Children.Add(detail);
+            Grid.SetColumn(text, 1);
             app.Children.Add(text);
             ToolTipService.SetToolTip(app, client.Key);
             Root.Children.Add(app);
@@ -572,14 +753,13 @@ public sealed partial class PanelWindow : Window
                 Root.Children.Add(cell.Root);
                 cells[pane] = cell;
             }
-            allAccess.Switch.Toggled += (_, _) => panel.AggregateToggled(null, allAccess.Switch, client);
-            Grid.SetColumn(allAccess.Root, PanelGrid.ColumnCount);
-            Root.Children.Add(allAccess.Root);
+            Root.Children.Add(revoke);
         }
 
         public void Update(Row row, bool busy, bool askForAdmin)
         {
             name.Text = row.Name;
+            AutomationProperties.SetName(Root, row.Name);
             watch.Visibility = hide.Visibility = row.Watched ? Visibility.Collapsed : Visibility.Visible;
             unwatch.Visibility = row.Watched ? Visibility.Visible : Visibility.Collapsed;
             letter.Text = row.Name[..1].ToUpperInvariant();
@@ -590,7 +770,7 @@ public sealed partial class PanelWindow : Window
             endTask.IsEnabled = !busy;
             SetTip(detail, row.Helpers.Count > 0 ? "Helpers: " + Model.List(row.Helpers) : null);
             foreach (var (pane, cell) in cells) cell.Update(row.Cells[pane], row.Name, busy, askForAdmin);
-            allAccess.Update(AccessCell(PanelGrid.AllAccessOn(row)), row.Name, busy, askForAdmin);
+            UpdateRevoke(revoke, PanelGrid.HasAccess(row), row.Name, busy);
         }
 
         /// <summary>What the app is, when its name doesn't say, then how it's running.</summary>
@@ -613,6 +793,70 @@ public sealed partial class PanelWindow : Window
         }
     }
 
+    /// <summary>A grid that a screen reader sees as a group with a name, so it says whose
+    /// switches these are on the way in and can step over an app in one move.</summary>
+    sealed partial class GroupPanel : Grid
+    {
+        protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+        sealed partial class Peer(GroupPanel owner) : FrameworkElementAutomationPeer(owner)
+        {
+            protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Group;
+        }
+    }
+
+    /// <summary>One line of the strip at the top: access that's on for now, and End now.</summary>
+    sealed class ForNowView
+    {
+        public Grid Root { get; } = new GroupPanel { Padding = new Thickness(8, 6, 8, 6), ColumnSpacing = 10, CornerRadius = new CornerRadius(4) };
+        readonly PanelWindow panel;
+        readonly Pane pane;
+        readonly Image icon = new() { Width = 24, Height = 24 };
+        readonly TextBlock name = new() { TextTrimming = TextTrimming.CharacterEllipsis };
+        readonly TextBlock detail = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        readonly Button end = new() { Content = "End now", VerticalAlignment = VerticalAlignment.Center };
+
+        public ForNowView(PanelWindow panel, Client client, Pane pane)
+        {
+            this.panel = panel;
+            this.pane = pane;
+            Root.Style = panel.Find("ForNowStrip");
+            Root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+            Root.ColumnDefinitions.Add(new ColumnDefinition());
+            Root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var clock = new FontIcon { Glyph = "\uE823", FontSize = 18, Style = panel.Find("ForNowIcon") };
+            var icons = new Grid();
+            icons.Children.Add(clock);
+            icons.Children.Add(icon);
+            Raw(icons);
+            Root.Children.Add(icons);
+            icon.ImageOpened += (_, _) => clock.Visibility = Visibility.Collapsed;
+            name.Style = detail.Style = panel.Find("ForNowLabel");
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            text.Children.Add(name);
+            text.Children.Add(detail);
+            Grid.SetColumn(text, 1);
+            Root.Children.Add(text);
+            end.Click += async (_, _) => await panel.controller.ActAsync(m => m.Set(client, pane, false));
+            Grid.SetColumn(end, 2);
+            Root.Children.Add(end);
+        }
+
+        public void Update(Row row, DateTimeOffset until, DateTimeOffset now, bool busy)
+        {
+            var what = Model.Title(pane);
+            var left = Settings.Describe(Allowances.MinutesLeft(until, now));
+            var then = pane == Pane.Network ? "blocks it from your local network again" : "limits its internet again";
+            name.Text = $"{row.Name} · {what}";
+            detail.Text = $"Until {until:t} · {left} left. Then Revoke {then}.";
+            icon.Source = panel.Image(row.Icon?.For(panel.OnLight));
+            end.IsEnabled = !busy;
+            AutomationProperties.SetName(Root, $"{row.Name}, {what}, on for now");
+            AutomationProperties.SetName(end, $"End {what.ToLowerInvariant()} for {row.Name} now");
+            SetTip(end, $"Takes {what.ToLowerInvariant()} back from {row.Name} now, without waiting for {until:t}.");
+        }
+    }
+
     sealed class CellView
     {
         public Grid Root { get; } = new() { Height = 32 };
@@ -628,13 +872,7 @@ public sealed partial class PanelWindow : Window
         };
         readonly TextBlock dash = new() { Text = "–", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         // Using it right now: camera, microphone, location, or screen capture.
-        readonly Ellipse live = new()
-        {
-            Width = 8, Height = 8,
-            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, 2, 4, 0),
-            Fill = new SolidColorBrush(Color.FromArgb(255, 0xE8, 0x11, 0x23)),
-        };
+        readonly Ellipse live = InUseDot();
         // Blocked once, but the app has updated since.
         readonly FontIcon stale = new()
         {
@@ -651,30 +889,59 @@ public sealed partial class PanelWindow : Window
             Margin = new Thickness(4, 2, 0, 0),
             StrokeThickness = 1.5,
         };
+        // Drawn over the switch, which stays there to click, tab to, and read out.
+        readonly Border timed;
+        readonly Border mixedPill = MixedPill();
         readonly string column;
 
         public CellView(PanelWindow panel, string column)
         {
             this.column = column;
-            dash.Style = panel.Find("Dash");
+            dash.Style = panel.Find("SecondaryText");
+            live.HorizontalAlignment = HorizontalAlignment.Right;
+            live.VerticalAlignment = VerticalAlignment.Top;
+            live.Margin = new Thickness(0, 2, 4, 0);
+            timed = panel.TimedPill("");
+            foreach (var overlay in new[] { timed, mixedPill })
+            {
+                overlay.IsHitTestVisible = false;
+                Raw(overlay);
+            }
             stale.Style = panel.Find("Caution");
             state.Style = panel.Find("StoppedRing");
             Root.Children.Add(Switch);
+            Root.Children.Add(timed);
+            Root.Children.Add(mixedPill);
             Root.Children.Add(dash);
             Root.Children.Add(live);
             Root.Children.Add(state);
             Root.Children.Add(stale);
         }
 
-        public void Update(Cell cell, string appName, bool busy, bool askForAdmin)
+        /// <param name="mixed">For a switch over several apps that's on for only some: what to say.</param>
+        public void Update(Cell cell, string appName, bool busy, bool askForAdmin, string? mixed = null)
         {
+            var now = DateTimeOffset.Now;
+            var until = cell.On && cell.Until > now ? cell.Until : null;
+            timed.Visibility = until is null ? Visibility.Collapsed : Visibility.Visible;
+            mixedPill.Visibility = cell.On && mixed is not null ? Visibility.Visible : Visibility.Collapsed;
+            var status = mixed ?? "";
+            if (until is { } end)
+            {
+                var minutes = Allowances.MinutesLeft(end, now);
+                ((TextBlock)((StackPanel)timed.Child).Children[1]).Text = Allowances.Compact(minutes);
+                status = $"On for now, until {end:t}, {Settings.Describe(minutes)} left";
+            }
+            AutomationProperties.SetItemStatus(Switch, status);
+            // The dash alone is read as "en dash", or not at all.
+            AutomationProperties.SetName(dash, $"{column} doesn't apply");
             Switch.Visibility = cell.Enabled ? Visibility.Visible : Visibility.Collapsed;
             dash.Visibility = cell.Enabled ? Visibility.Collapsed : Visibility.Visible;
             live.Visibility = cell.InUse ? Visibility.Visible : Visibility.Collapsed;
             state.Visibility = cell.Active is null ? Visibility.Collapsed : Visibility.Visible;
             if (cell.Active == true)
             {
-                state.Fill = new SolidColorBrush(Color.FromArgb(255, 0x16, 0xC6, 0x0C));
+                state.Fill = RunningFill();
                 state.Stroke = null;
             }
             else
@@ -688,8 +955,8 @@ public sealed partial class PanelWindow : Window
             Switch.IsEnabled = !busy;
             var help = cell.NeedsAdmin && cell.Enabled && askForAdmin ? cell.Help + " (asks for admin)" : cell.Help;
             SetTip(Root, help);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Switch, $"{column} for {appName}");
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(Switch, help);
+            AutomationProperties.SetName(Switch, $"{column} for {appName}");
+            AutomationProperties.SetHelpText(Switch, help);
         }
     }
 

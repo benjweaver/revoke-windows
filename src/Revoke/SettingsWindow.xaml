@@ -69,13 +69,13 @@
           <TextBlock Text="When you lock the PC or it sleeps" VerticalAlignment="Center" />
           <ToggleSwitch x:Name="RevokeOnLock" Grid.Column="1" Toggled="Option_Toggled" AutomationProperties.Name="When you lock the PC or it sleeps" />
         </Grid>
-        <TextBlock Style="{StaticResource Footer}" Text="Stopping automatically also switches off links, startup, and the privacy switches, so nothing can open an app that was stopped behind your back. It leaves services and firewall rules alone, because changing those asks for admin. Revoke all watched covers everything." />
+        <TextBlock Style="{StaticResource Footer}" Text="Stopping automatically also switches off links, startup, and the privacy switches, so nothing can open an app that was stopped behind your back. It also ends local network or internet access you allowed for a while. Other firewall rules and services stay as they are, except as you choose under Internet. Revoke all watched covers everything." />
       </StackPanel>
 
       <StackPanel Spacing="4">
         <TextBlock Text="Watched apps" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
         <StackPanel x:Name="Apps" Spacing="4" />
-        <TextBlock Style="{StaticResource Footer}" Text="Revoke all watched and the automatic stops cover these. Apps signed by Anthropic and OpenAI are watched unless you switch them off; any other app with a window open can be added. Helpers an app starts are stopped along with it." />
+        <TextBlock Style="{StaticResource Footer}" Text="Revoke all watched and the automatic stops cover these. Claude, ChatGPT, Cursor, Antigravity, DeepSeek, and the other coding agents and editors Revoke knows are watched unless you switch them off; any other app with a window open can be added. Helpers an app starts are stopped along with it." />
       </StackPanel>
 
       <StackPanel Spacing="4">
@@ -102,7 +102,15 @@
             <TextBox x:Name="ExtraInternetHosts" PlaceholderText="api.example.com, internal.corp" LostFocus="ExtraInternetHosts_LostFocus" KeyDown="ExtraInternetHosts_KeyDown" AutomationProperties.Name="Extra allowed hosts" />
           </StackPanel>
         </Grid>
-        <TextBlock Style="{StaticResource Footer}" Text="Changes here apply the next time you switch an app's Internet off. Windows Firewall filters TCP and UDP by resolved IP address, so shared CDNs may overlap. DNS and other protocols stay open." />
+        <Grid Style="{StaticResource Card}">
+          <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Limit the internet on automatic stops too" />
+            <TextBlock Style="{StaticResource Hint}" Text="The options under Stop automatically also switch Internet off, keeping each app to its provider's hosts and the ones above until you switch it back on. Needs the admin helper. Revoke all watched always does this." />
+          </StackPanel>
+          <ToggleSwitch x:Name="RevokeLimitsInternet" Grid.Column="1" Toggled="Option_Toggled" AutomationProperties.Name="Limit the internet on automatic stops too" />
+        </Grid>
+        <TextBlock Style="{StaticResource Footer}" Text="Changes to the hosts apply the next time you switch an app's Internet off. Windows Firewall filters TCP and UDP by resolved IP address, so shared CDNs may overlap. DNS and other protocols stay open." />
       </StackPanel>
 
       <StackPanel x:Name="HiddenSection" Spacing="4" Visibility="Collapsed">
@@ -124,7 +132,7 @@
         <Grid Style="{StaticResource Card}">
           <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
           <StackPanel VerticalAlignment="Center">
-            <TextBlock Text="Apps' services start only when the apps start them" />
+            <TextBlock Text="Apps' services start only when the apps start them" TextWrapping="Wrap" />
             <TextBlock Style="{StaticResource Hint}" Text="Claude's and ChatGPT's services start with Windows. This sets them to start only when their app starts them, from the next restart. Windows lets only the app's installer change this the usual way, so Revoke changes it in the registry, through the admin helper, and changes it again if an app update sets it back." />
           </StackPanel>
           <ToggleSwitch x:Name="ServicesStartOnDemand" Grid.Column="1" Toggled="Option_Toggled" AutomationProperties.Name="Apps' services start only when the apps start them" />
@@ -136,6 +144,17 @@
             <TextBlock Style="{StaticResource Hint}" Text="Apps like Claude install services they need. Stopping one can break features of the app until you switch it back on." />
           </StackPanel>
           <ToggleSwitch x:Name="AskBeforeStoppingServices" Grid.Column="1" Toggled="Option_Toggled" AutomationProperties.Name="Ask before stopping an app's service" />
+        </Grid>
+        <Grid Style="{StaticResource Card}">
+          <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Tray lock opens" />
+            <TextBlock Style="{StaticResource Hint}" Text="With the second, stopping the apps closes the lock even if one may still capture the screen. The panel still shows that access." />
+          </StackPanel>
+          <ComboBox x:Name="LockOpens" Grid.Column="1" VerticalAlignment="Center" MinWidth="200" SelectionChanged="LockOpens_SelectionChanged" AutomationProperties.Name="Tray lock opens">
+            <ComboBoxItem Content="While running or with access" />
+            <ComboBoxItem Content="Only while running" />
+          </ComboBox>
         </Grid>
         <Grid Style="{StaticResource Card}">
           <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>

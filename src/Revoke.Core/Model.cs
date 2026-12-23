@@ -15,8 +15,10 @@ public enum Pane { Running, Startup, Service, Links, Screen, Camera, Microphone,
 /// <param name="Caution">Off in a way that can break the app, like a service Revoke keeps stopped.</param>
 /// <param name="Active">For a switch that says whether something may run, whether it's running
 /// right now; null where that doesn't apply.</param>
+/// <param name="Until">On only for now, because the person said yes when the app asked: when
+/// Revoke takes it back.</param>
 public sealed record Cell(bool On, bool InUse, bool Enabled, bool NeedsAdmin, bool Stale, string Help,
-    bool Caution = false, bool? Active = null);
+    bool Caution = false, bool? Active = null, DateTimeOffset? Until = null);
 
 /// <param name="Icon">The app's logo files, for packaged apps.</param>
 /// <param name="Deadline">When the time limit will stop it.</param>
@@ -39,7 +41,8 @@ public sealed record Row(
     public bool IsOn(Pane pane) => Cells.TryGetValue(pane, out var cell) && cell.On;
 }
 
-/// <param name="Exposed">Any watched app running or able to capture the screen: the tray lock opens.</param>
+/// <param name="Exposed">The tray lock opens: a watched app is running, or can capture the
+/// screen, unless the settings say only running counts.</param>
 public sealed record Snapshot(IReadOnlyList<Row> Watched, IReadOnlyList<Row> Others, bool CanReadFirewall, string Status, bool Exposed)
 {
     public static readonly Snapshot Empty = new([], [], true, "Reading…", false);
@@ -155,8 +158,8 @@ public sealed class Model
     readonly Dictionary<string, bool> programsExist = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, Client> clientsByPath = new(StringComparer.Ordinal);
     readonly Dictionary<Client, Watch> watches = [];
-    readonly Dictionary<Client, DateTimeOffset> localNetworkAllowances = [];
-    readonly Dictionary<Client, DateTimeOffset> internetAllowances = [];
+    /// <summary>When to try again to take back access whose time ran out but that couldn't be.</summary>
+    readonly Dictionary<(Client Client, Pane Pane), DateTimeOffset> allowanceRetry = [];
     readonly Dictionary<Client, DateTimeOffset> limitRetry = [];
     readonly Dictionary<(Client Client, Pane Pane), DateTimeOffset> firewallRepairRetry = [];
     readonly uint self = (uint)Environment.ProcessId;
@@ -249,6 +252,13 @@ public sealed class Model
                 f.Inbound.Add(rule);
             }
         }
+        // Access that's on for now keeps its app listed, so there's something to take back
+        // even from a desktop program that isn't running and has no rules left.
+        foreach (var key in Settings.NetworkAllowances.Keys.Union(Settings.InternetAllowances.Keys))
+        {
+            if (Client.FromKey(key) is { Kind: ClientKind.Exe } client && Client.Expand(client.Id) is { Count: > 0 } programs)
+                For(client).Programs.UnionWith(programs);
+        }
         // Rules Revoke switched off no longer show as active, but stay this client's.
         foreach (var (key, f) in all)
         {
@@ -291,7 +301,8 @@ public sealed class Model
         var watched = all.Where(kv => Settings.IsWatched(kv.Key, kv.Value.Publisher ?? "") && kv.Value.Procs.Count > 0).ToList();
         foreach (var (client, f) in watched)
         {
-            if (client.Kind != ClientKind.Exe || f.Startup.Count > 0 || f.Services.Count > 0 || f.Links.Count > 0 || f.Inbound.Count > 0 || f.Blocks.Count > 0 || f.InternetBlocks.Count > 0)
+            if (client.Kind != ClientKind.Exe || f.Startup.Count > 0 || f.Services.Count > 0 || f.Links.Count > 0 || f.Inbound.Count > 0 || f.Blocks.Count > 0 || f.InternetBlocks.Count > 0
+                || HasAllowance(client))
                 continue;
             var pids = f.Procs.Select(p => p.Pid).ToHashSet();
             // The app furthest up the tree wins, so Codex's helpers fold into ChatGPT when ChatGPT started Codex.
@@ -334,21 +345,19 @@ public sealed class Model
             // Desktop programs that have only ever touched the shared switches, and aren't
             // running, have nothing left to revoke.
             var present = f.Package is not null || f.Procs.Count > 0 || f.Startup.Count > 0 || f.Services.Count > 0
-                || f.Links.Count > 0 || f.Inbound.Count > 0 || f.Blocks.Count > 0 || f.InternetBlocks.Count > 0;
+                || f.Links.Count > 0 || f.Inbound.Count > 0 || f.Blocks.Count > 0 || f.InternetBlocks.Count > 0
+                || HasAllowance(client);
             if (!present || !(isWatched || screenAllowed) || f.HelperOf is not null) continue;
             if (!isWatched && Settings.Hidden.Contains(client.Key)) continue;
             (isWatched ? watched : others).Add(MakeRow(client, f, isWatched, globallyOn));
         }
         watched.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
         others.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
-        var exposed = watched.Where(r => r.IsOn(Pane.Running) || r.IsOn(Pane.Screen)).Select(r => r.Name).ToList();
-        var status = exposed.Count switch
-        {
-            0 => "Watched apps are stopped",
-            1 => $"{exposed[0]} is running",
-            _ => $"{List(exposed)} are running",
-        };
-        return new Snapshot(watched, others, canReadFirewall, status, exposed.Count > 0);
+        var running = watched.Where(r => r.IsOn(Pane.Running)).Select(r => r.Name).ToList();
+        var capturing = watched.Where(r => r.IsOn(Pane.Screen)).Select(r => r.Name).ToList();
+        var onForNow = watched.Where(r => r.Cells.Values.Any(c => c.Until is not null)).Select(r => r.Name).ToList();
+        return new Snapshot(watched, others, canReadFirewall, Allowances.Status(running, capturing, onForNow),
+            running.Count > 0 || (capturing.Count > 0 && !Settings.LockFollowsRunningOnly));
     }
 
     Row MakeRow(Client client, Facts f, bool watched, Dictionary<Capability, bool> globallyOn)
@@ -473,7 +482,10 @@ public sealed class Model
             help = $"Devices on your network can connect to {name} ({activeInbound.Count} firewall rule{(activeInbound.Count == 1 ? "" : "s")}). Switch off to close those and keep it off your local network.";
         else
             help = $"{name} can reach devices on your local network. Switch off to block it.";
-        cells[Pane.Network] = new Cell(networkOn || stale, false, programs.Count > 0 || blocked, true, stale, help);
+        var networkUntil = blocked ? null : AllowedUntil(client, Pane.Network);
+        if (networkUntil is { } networkEnd)
+            help = $"{name} has the local network until {networkEnd:t}, because you said yes when it asked. Then Revoke blocks it again. Switch off to end it now.";
+        cells[Pane.Network] = new Cell(networkOn || stale, false, programs.Count > 0 || blocked, true, stale, help, Until: networkUntil);
 
         // Internet: when off, keeps the app to its model's hosts and any added in Settings.
         var internetBlocked = f.InternetBlocks.Count > 0;
@@ -488,7 +500,10 @@ public sealed class Model
             ? $"Revoke is set to {limit}.{hostHint} Switch on to give it the whole internet again."
                 + (internetStale ? $" The limit does not cover every program {name} runs yet. Revoke will retry while its current admin helper runs. Switch off to retry now." : "")
             : $"{name} can reach anywhere on the internet. Switch off to {limit}.{hostHint} Your local network has its own switch.";
-        cells[Pane.Internet] = new Cell(!internetBlocked || internetStale, false, programs.Count > 0 || internetBlocked, true, internetStale, help);
+        var internetUntil = internetBlocked ? null : AllowedUntil(client, Pane.Internet);
+        if (internetUntil is { } internetEnd)
+            help = $"{name} has the whole internet until {internetEnd:t}, because you said yes when it asked. Then Revoke will {limit}. Switch off to end it now.";
+        cells[Pane.Internet] = new Cell(!internetBlocked || internetStale, false, programs.Count > 0 || internetBlocked, true, internetStale, help, Until: internetUntil);
 
         var helpers = f.Helpers.Select(h => facts.GetValueOrDefault(h)?.Name ?? FallbackName(h)).Distinct().ToList();
         return new Row(client, name, f.Publisher ?? "", f.Package?.Logo, watched, cells,
@@ -691,7 +706,7 @@ public sealed class Model
                 restore.AddRange((Settings.DisabledRules.GetValueOrDefault(client.Key) ?? [])
                     .Where(existingRules.Contains).Select(id => new ElevatedOp.SetRuleEnabled(id, true)));
                 if (Elevated.Run(restore) is { } failed) throw new InvalidOperationException(failed);
-                localNetworkAllowances.Remove(client);
+                Settings.NetworkAllowances.Remove(client.Key);
                 Settings.DisabledRules.Remove(client.Key);
                 Settings.Save();
                 return $"Stopped blocking the local network for {name}";
@@ -699,13 +714,79 @@ public sealed class Model
             case Pane.Internet:
                 if (Elevated.Run([new ElevatedOp.RemoveInternetBlocks(client.Key)]) is { } internetFailed)
                     throw new InvalidOperationException(internetFailed);
-                internetAllowances.Remove(client);
+                if (Settings.InternetAllowances.Remove(client.Key)) Settings.Save();
                 return $"Stopped limiting the internet for {name}";
 
             default:
                 Open(Consent.SettingsUri(CapabilityOf(pane)!.Value));
                 return $"Opened Settings to grant {Title(pane).ToLowerInvariant()} access";
         }
+    }
+
+    // Access that's on for now
+
+    Dictionary<string, DateTimeOffset> AllowancesFor(Pane pane) =>
+        pane == Pane.Network ? Settings.NetworkAllowances : Settings.InternetAllowances;
+
+    bool HasAllowance(Client client) =>
+        Settings.NetworkAllowances.ContainsKey(client.Key) || Settings.InternetAllowances.ContainsKey(client.Key);
+
+    DateTimeOffset? AllowedUntil(Client client, Pane pane) =>
+        AllowancesFor(pane).TryGetValue(client.Key, out var end) && end > DateTimeOffset.Now ? end : null;
+
+    /// <summary>Whether Revoke's rules hold this access back, for a row or a helper in one.</summary>
+    bool IsHeldBack(Client client, Pane pane) => facts.GetValueOrDefault(client) is { } f
+        && (pane == Pane.Network ? f.Blocks : f.InternetBlocks).Any(r => r is { Active: true, Allow: false, Inbound: false });
+
+    /// <summary>Forgets access given for a while once Revoke's rules are back. Until they are,
+    /// it stays, so its deadline is still kept if a change failed.</summary>
+    void ForgetEndedAllowances(IEnumerable<Client> clients)
+    {
+        var changed = false;
+        foreach (var client in clients)
+        {
+            foreach (var pane in new[] { Pane.Network, Pane.Internet })
+            {
+                if (!AllowancesFor(pane).ContainsKey(client.Key) || !IsHeldBack(client, pane)) continue;
+                AllowancesFor(pane).Remove(client.Key);
+                allowanceRetry.Remove((client, pane));
+                changed = true;
+            }
+        }
+        if (!changed) return;
+        try { Settings.Save(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write($"Couldn't save settings: {e.Message}"); }
+    }
+
+    /// <summary>Takes back access whose time is up. A failure is tried again in five minutes.</summary>
+    internal Activity? EndExpired(Pane pane, DateTimeOffset now)
+    {
+        var allowances = AllowancesFor(pane);
+        var expired = allowances.Where(kv => kv.Value <= now).Select(kv => (kv.Key, Client: Client.FromKey(kv.Key))).ToList();
+        // An app that's gone has nothing to take back.
+        var gone = expired.Where(e => e.Client is null || !facts.ContainsKey(e.Client)).ToList();
+        foreach (var (key, _) in gone) allowances.Remove(key);
+        if (gone.Count > 0)
+        {
+            try { Settings.Save(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write($"Couldn't save settings: {e.Message}"); }
+        }
+        var due = expired.Except(gone).Select(e => e.Client!)
+            .Where(c => !allowanceRetry.TryGetValue((c, pane), out var retry) || retry <= now).ToList();
+        if (due.Count == 0) return null;
+        foreach (var client in due) allowanceRetry[(client, pane)] = now.AddMinutes(5);
+        return Revoke(due, [pane], "its temporary access ran out", allowAdmin: false);
+    }
+
+    /// <summary>What an automatic revocation takes from an app beyond its own list: access
+    /// given for a while, which doesn't outlast a revocation, and the internet if the
+    /// settings say so. Both go through the helper, never a UAC prompt.</summary>
+    internal static List<Pane> AlsoRevoked(bool networkForNow, bool internetForNow, bool limitsInternet, bool internetLimited)
+    {
+        var also = new List<Pane>();
+        if (networkForNow) also.Add(Pane.Network);
+        if (internetForNow || (limitsInternet && !internetLimited)) also.Add(Pane.Internet);
+        return also;
     }
 
     /// <summary>Whether the app's local network access is currently blocked by Revoke.</summary>
@@ -738,7 +819,8 @@ public sealed class Model
         foreach (var client in blocked)
         {
             Settings.DisabledRules.Remove(client.Key);
-            if (canReblock) localNetworkAllowances[client] = deadline;
+            if (canReblock) Settings.NetworkAllowances[client.Key] = deadline;
+            allowanceRetry.Remove((client, Pane.Network));
         }
         try { Settings.Save(); } catch (IOException) { }
         Refresh(force: true);
@@ -770,7 +852,12 @@ public sealed class Model
         var deadline = DateTimeOffset.Now.AddMinutes(minutes);
         if (canReblock)
         {
-            foreach (var client in limited) internetAllowances[client] = deadline;
+            foreach (var client in limited)
+            {
+                Settings.InternetAllowances[client.Key] = deadline;
+                allowanceRetry.Remove((client, Pane.Internet));
+            }
+            try { Settings.Save(); } catch (IOException) { }
         }
         Refresh(force: true);
         return LastActivity = Activity.Now(canReblock
@@ -805,12 +892,18 @@ public sealed class Model
         var blockLinks = new List<string>();
         var killed = 0;
         var killedFor = new HashSet<Client>();
+        var taken = panes.ToList();
 
         foreach (var client in clients)
         {
             var name = DisplayName(client);
             if (!facts.TryGetValue(client, out var f)) continue;
-            foreach (var pane in panes)
+            // An automatic revocation of an app's access, rather than one switch or a deadline.
+            List<Pane> also = allowAdmin || panes.Count < 2 ? [] : AlsoRevoked(
+                AllowancesFor(Pane.Network).ContainsKey(client.Key), AllowancesFor(Pane.Internet).ContainsKey(client.Key),
+                Settings.RevokeLimitsInternet && ProgramsOf(client, f).Count > 0, IsInternetLimited(client));
+            taken = taken.Union(also).ToList();
+            foreach (var pane in panes.Union(also))
             {
                 switch (pane)
                 {
@@ -867,7 +960,6 @@ public sealed class Model
                         break;
 
                     case Pane.Network:
-                        if (allowAdmin) localNetworkAllowances.Remove(client);
                         var active = f.Inbound.Where(r => r.Active).Select(r => r.Id).ToList();
                         ops.AddRange(active.Select(id => new ElevatedOp.SetRuleEnabled(id, false)));
                         // Rebuilt whole, so an update's new programs are covered.
@@ -877,7 +969,6 @@ public sealed class Model
                         break;
 
                     case Pane.Internet:
-                        if (allowAdmin) internetAllowances.Remove(client);
                         string[] allowedHosts = [.. InternetHosts.ForClient(client, f.Publisher ?? "", Settings.ExtraInternetHosts)];
                         ops.Add(new ElevatedOp.RemoveInternetBlocks(client.Key));
                         ops.AddRange(ProgramsOf(client, f).Select(p => new ElevatedOp.BlockInternet(client.Key, name, p, allowedHosts)));
@@ -955,6 +1046,7 @@ public sealed class Model
         }
 
         Refresh(force: true);
+        ForgetEndedAllowances(clients);
         // Say only what this changed: an app that quit by itself meanwhile wasn't stopped by
         // Revoke, and switches that were already off weren't revoked.
         var changed = clients
@@ -963,7 +1055,7 @@ public sealed class Model
             {
                 var old = before[c];
                 var now = RowFor(c);
-                var off = panes.Where(p => old.IsOn(p) && now?.IsOn(p) != true).ToHashSet();
+                var off = taken.Where(p => old.IsOn(p) && now?.IsOn(p) != true).ToHashSet();
                 if (killedFor.Contains(c)) off.Add(Pane.Running);
                 return (old.Name, Off: off);
             })
@@ -971,7 +1063,7 @@ public sealed class Model
             .ToList();
         var stopped = changed.Where(c => c.Off.Contains(Pane.Running)).Select(c => c.Name).ToList();
         var revokedFor = changed.Where(c => c.Off.Any(p => p != Pane.Running)).Select(c => c.Name).ToList();
-        var revokedPanes = panes.Where(p => p != Pane.Running && changed.Any(c => c.Off.Contains(p)));
+        var revokedPanes = taken.Where(p => p != Pane.Running && changed.Any(c => c.Off.Contains(p)));
         var revokedWhat = List(revokedPanes.Select(p => Title(p).ToLowerInvariant()));
         string text;
         if (errors.Count > 0)
@@ -1089,28 +1181,8 @@ public sealed class Model
             if (n > 0) activity = LastActivity = Activity.Now($"Stopped {n} process{(n == 1 ? "" : "es")} a watched app left running when it quit");
         }
 
-        var expiredNetwork = localNetworkAllowances.Where(kv => kv.Value <= now).Select(kv => kv.Key).ToList();
-        if (expiredNetwork.Count > 0)
-        {
-            activity = Revoke(expiredNetwork, [Pane.Network], "its temporary access ran out", allowAdmin: false);
-            foreach (var client in expiredNetwork)
-            {
-                if (RowFor(client) is null || IsLocalNetworkBlocked(client)) localNetworkAllowances.Remove(client);
-                else localNetworkAllowances[client] = now.AddMinutes(5);
-            }
-        }
-
-        var expiredInternet = internetAllowances.Where(kv => kv.Value <= now).Select(kv => kv.Key).ToList();
-        if (expiredInternet.Count > 0)
-        {
-            activity = Revoke(expiredInternet, [Pane.Internet], "its temporary access ran out", allowAdmin: false);
-            foreach (var client in expiredInternet)
-            {
-                if (RowFor(client) is null || RowFor(client)?.IsOn(Pane.Internet) == false)
-                    internetAllowances.Remove(client);
-                else internetAllowances[client] = now.AddMinutes(5);
-            }
-        }
+        activity = EndExpired(Pane.Network, now) ?? activity;
+        activity = EndExpired(Pane.Internet, now) ?? activity;
 
         foreach (var (client, reason) in due)
         {

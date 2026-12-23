@@ -57,6 +57,8 @@ public sealed partial class SettingsWindow : Window
         RevokeAfterLimit.IsOn = view.RevokeAfterLimit;
         RevokeOnLock.IsOn = view.RevokeOnLock;
         LaunchAtLogin.IsOn = view.LaunchAtLogin;
+        RevokeLimitsInternet.IsOn = view.RevokeLimitsInternet;
+        LockOpens.SelectedIndex = view.LockFollowsRunningOnly ? 1 : 0;
         AskBeforeStoppingServices.IsOn = view.AskBeforeStoppingServices;
         ServicesStartOnDemand.IsOn = view.ServicesStartOnDemand;
         Limit.SelectedIndex = Array.IndexOf(Settings.TimeLimits, view.LimitMinutes);
@@ -143,6 +145,10 @@ public sealed partial class SettingsWindow : Window
                 },
             };
         icon.VerticalAlignment = VerticalAlignment.Center;
+        // The name beside it says the same.
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(icon, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        if (icon is Border { Child: { } letter })
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(letter, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         return icon;
     }
 
@@ -200,6 +206,7 @@ public sealed partial class SettingsWindow : Window
             else if (toggle == RevokeOnQuit) settings.RevokeOnQuit = on;
             else if (toggle == RevokeOnLock) settings.RevokeOnLock = on;
             else if (toggle == RevokeAfterLimit) settings.SetRevokeAfterLimit(on);
+            else if (toggle == RevokeLimitsInternet) settings.RevokeLimitsInternet = on;
             else if (toggle == AskBeforeStoppingServices) settings.AskBeforeStoppingServices = on;
         });
     }
@@ -208,6 +215,13 @@ public sealed partial class SettingsWindow : Window
     {
         if (updating || Limit.SelectedItem is not ComboBoxItem { Tag: int minutes }) return;
         await controller.ChangeSettingsAsync(settings => settings.LimitMinutes = minutes);
+    }
+
+    async void LockOpens_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (updating) return;
+        var runningOnly = LockOpens.SelectedIndex == 1;
+        await controller.ChangeSettingsAsync(settings => settings.LockFollowsRunningOnly = runningOnly);
     }
 
     async void Helper_Click(object sender, RoutedEventArgs e)
