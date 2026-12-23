@@ -7,6 +7,46 @@ from its section below.
 
 ## [Unreleased]
 
+### Added
+
+- Access you gave for a while, by saying yes when an app asked, no longer looks like a
+  switch left on. Its switch shows a clock and the time left, and a strip at the top of
+  the panel lists everything that's on for now, with when it ends and an **End now**
+  button.
+- **Limit the internet on automatic stops too**, in Settings, has the automatic options
+  also switch Internet off, keeping each app to its provider's hosts. Off by default, and
+  it needs the admin helper. Revoke all watched still always limits the internet.
+- **Tray lock opens**, in Settings: while a watched app is running or can capture the
+  screen, as before, or only while one is running.
+- The panel's columns are grouped by how they behave: privacy access, which only Windows
+  Settings can switch on, and what Revoke switches both ways. A key under the switches
+  says what the shapes showing now mean.
+- The row for all watched apps says how many it covers. A switch that's on for only some
+  of them has its knob in the middle and says for how many.
+- DeepSeek's apps, Antigravity IDE, Trae CN, and CodeBuddy are watched by default, as in
+  Revoke for macOS.
+
+### Changed
+
+- All Access is a **Revoke** button in each row, since it could only ever switch off.
+- Automatic stops also end local network and internet access given for a while.
+- The panel narrows on a small screen, and scrolls on one too short for it. App names
+  too long for their column end in an ellipsis.
+- The sentence about Windows Settings under the panel is gone: the column groups say it.
+
+### Fixed
+
+- Access given for a while stayed on for good if Revoke quit before its time was up.
+  Revoke now saves when it ends, and takes it back the next time it runs.
+- If switching Network or Internet off failed, Revoke forgot that the access was only
+  for a while. It now keeps the deadline until the block is back.
+- The status said a watched app was running when it had quit but could still capture the
+  screen. It now says which it is.
+- Screen readers hear each app's switches as a group named for the app, hear when access
+  ends and how many apps a switch is on for, skip the icons, and are told what Revoke
+  just did. The box in Revoke's questions has a name.
+- Error text in the panel is darker in light mode, at least 4.5:1 against the panel.
+
 ## [0.5.0] - 2026-11-18
 
 ### Added

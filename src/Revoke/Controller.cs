@@ -23,9 +23,11 @@ sealed record View(
     IReadOnlyList<KnownApp> Known,
     IReadOnlyList<KnownApp> Hidden,
     bool LinksGuarded,
-    string ExtraInternetHosts)
+    string ExtraInternetHosts,
+    bool RevokeLimitsInternet,
+    bool LockFollowsRunningOnly)
 {
-    public static readonly View Empty = new(Snapshot.Empty, null, false, true, false, false, 30, false, false, false, true, false, true, false, [], [], false, "");
+    public static readonly View Empty = new(Snapshot.Empty, null, false, true, false, false, 30, false, false, false, true, false, true, false, [], [], false, "", false, false);
 }
 
 /// <summary>
@@ -280,7 +282,9 @@ sealed class Controller
         m.KnownApps(),
         m.HiddenApps(),
         m.Settings.BlockLinks.Count > 0,
-        string.Join(", ", m.Settings.ExtraInternetHosts));
+        string.Join(", ", m.Settings.ExtraInternetHosts),
+        m.Settings.RevokeLimitsInternet,
+        m.Settings.LockFollowsRunningOnly);
 
     void Publish(View view)
     {

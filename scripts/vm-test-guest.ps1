@@ -391,8 +391,9 @@ public static class RevokeVmCapture {
         Start-Sleep 2
         if (Find-Ui 'No') { throw 'The declined prompt stayed open.' }
     }
-    Check 'temporary Internet grant and expiry' {
-        $url = 'revoke://request?access=internet&minutes=1&reason=VM%20temporary%20grant'
+    # Asks for the internet from the VSCodium probe and says yes.
+    function Grant-Internet([int]$minutes) {
+        $url = "revoke://request?access=internet&minutes=$minutes&reason=VM%20temporary%20grant"
         $requestInfo = New-Object System.Diagnostics.ProcessStartInfo
         $requestInfo.FileName = $vs
         $requestInfo.Arguments = 'request "' + $revoke + '" "' + $url + '"'
@@ -412,9 +413,22 @@ public static class RevokeVmCapture {
         if ($answer -ne 'yes' -or $request.ExitCode -ne 0) {
             throw "The CLI request returned '$answer' (exit $($request.ExitCode)): $errorText"
         }
+    }
+    Check 'temporary Internet grant and expiry' {
+        Grant-Internet 1
         Wait-For { try { Probe-Tcp $vs 'example.com' } catch { $false } } 30 | Out-Null
         Start-Sleep 70
         Wait-For { -not (Probe-Tcp $vs 'example.com') } 45 | Out-Null
+    }
+
+    Check 'End now takes a temporary grant back' {
+        Grant-Internet 30
+        Wait-For { try { Probe-Tcp $vs 'example.com' } catch { $false } } 30 | Out-Null
+        if (-not (Find-Ui 'End internet for vscodiumprobe now')) { Show-Panel }
+        Invoke-Ui 'End internet for vscodiumprobe now'
+        Wait-For { Has-InternetRule $vs } 45 | Out-Null
+        if (Probe-Tcp $vs 'example.com') { throw 'The app kept the whole internet after End now.' }
+        Wait-For { -not (Find-Ui 'End internet for vscodiumprobe now') } 15 | Out-Null
     }
 
     # The screenshot script's link prompt is retained until a guarded link handler is

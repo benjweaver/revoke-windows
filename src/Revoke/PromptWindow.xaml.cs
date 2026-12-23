@@ -18,7 +18,7 @@ public sealed partial class PromptWindow : Window
     readonly TaskCompletionSource<bool> result = new();
     bool answered;
 
-    PromptWindow(string header, string? detail, bool monospaceDetail, string body, string? question)
+    PromptWindow(string header, string? detail, string detailName, bool monospaceDetail, string body, string? question)
     {
         InitializeComponent();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "icon.ico"));
@@ -35,6 +35,7 @@ public sealed partial class PromptWindow : Window
         if (detail is not null)
         {
             DetailBox.Text = detail;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DetailBox, detailName);
             DetailBox.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily(monospaceDetail ? "Consolas" : "Segoe UI Variable");
             DetailBox.Visibility = Visibility.Visible;
         }
@@ -87,14 +88,14 @@ public sealed partial class PromptWindow : Window
             warning += $"\n\nThe {(prompt.Handler.IsFile ? "path" : "link")} was cut after {Links.HardLimit:N0} characters ({prompt.Shown.Omitted:N0} left out).";
         }
 
-        var window = new PromptWindow(header, prompt.Shown.Text, monospaceDetail: true, warning, $"Open {prompt.AppName}?");
+        var window = new PromptWindow(header, prompt.Shown.Text, prompt.Handler.IsFile ? "The file's path" : "The link", monospaceDetail: true, warning, $"Open {prompt.AppName}?");
         window.Activate();
         return window.result.Task;
     }
 
     public static Task<bool> AskAccessAsync(string header, string? reason, string body)
     {
-        var window = new PromptWindow(header, reason, monospaceDetail: false, body, null);
+        var window = new PromptWindow(header, reason, "The reason it gave", monospaceDetail: false, body, null);
         window.Activate();
         return window.result.Task;
     }

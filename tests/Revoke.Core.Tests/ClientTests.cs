@@ -49,6 +49,10 @@ public class ClientTests
     [InlineData(@"C:\Program Files\Amazon\AWSCLIV2\aws.exe", "Amazon.com Services LLC", false)]
     // The folder has to be a whole folder of the program's path, not the program's name.
     [InlineData(@"C:\Tools\kiro.exe", "", false)]
+    // Named as in winget; their install folders weren't checked on a PC.
+    [InlineData(@"C:\Users\dev\AppData\Local\Programs\Trae CN\Trae CN.exe", "Beijing Yinli Catapult Technology Co., Ltd.", true)]
+    [InlineData(@"C:\Users\dev\AppData\Local\Programs\CodeBuddy\CodeBuddy.exe", "", true)]
+    [InlineData(@"C:\Users\dev\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe", "Google LLC", true)]
     public void CodingAgentsAreWatchedByDefault(string path, string publisher, bool watched) =>
         Assert.Equal(watched, Settings.WatchedByDefault(Client.FromPath(path), publisher));
 
