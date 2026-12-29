@@ -213,18 +213,18 @@ try {
 using System;
 using System.Runtime.InteropServices;
 public static class RevokeVmCapture {
+    public static readonly IntPtr PerMonitorAwareV2 = new IntPtr(-4);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
-    [DllImport("gdi32.dll")] public static extern int GetDeviceCaps(IntPtr hdc, int index);
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 }
 '@
+    [RevokeVmCapture]::SetProcessDpiAwarenessContext([RevokeVmCapture]::PerMonitorAwareV2) | Out-Null
     $screen = [Windows.Forms.Screen]::PrimaryScreen
-    $graphics = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero)
-    # Windows scales sizes for this script, so compare with the display's own pixels.
-    try { $pixels = [RevokeVmCapture]::GetDeviceCaps($graphics.GetHdc(), 118); $graphics.ReleaseHdc() }
-    finally { $graphics.Dispose() }
-    Mark "screen work area=$($screen.WorkingArea.Width)x$($screen.WorkingArea.Height) at $([Math]::Round(100 * $pixels / $screen.Bounds.Width))% scale"
+    $scale = [Math]::Round(100 * [RevokeVmCapture]::GetDpiForSystem() / 96)
+    Mark "screen work area=$($screen.WorkingArea.Width)x$($screen.WorkingArea.Height) at ${scale}% scale"
     $sourceProbe = Join-Path $Stage 'Probe\RevokeVmProbe.exe'
     if (Test-Path $sourceProbe) {
         foreach ($path in @($ag, $vs)) {
@@ -393,6 +393,7 @@ public static class RevokeVmCapture {
         & $ag protocol $url | Out-Null
         $button = Get-Ui 'No' 30
         if (-not $button.Current.HasKeyboardFocus) { throw 'No was not the focused default.' }
+        if (Find-Ui 'Keep on') { throw 'Keep on must not appear for an unverified claimed request.' }
         Capture 'No' 'revoke-windows-access-request.png'
         Invoke-Ui 'No'
         Start-Sleep 2
@@ -411,8 +412,9 @@ public static class RevokeVmCapture {
         $request = [System.Diagnostics.Process]::Start($requestInfo)
         if (-not $request) { throw 'Could not launch the CLI request probe.' }
         $held.Add($request)
-        Get-Ui 'Yes' 30 | Out-Null
-        Invoke-Ui 'Yes'
+        $label = if ($minutes -eq 1) { 'Allow for 1 minute' } else { "Allow for $minutes minutes" }
+        Get-Ui $label 30 | Out-Null
+        Invoke-Ui $label
         if (-not $request.WaitForExit(30000)) { throw 'The CLI request did not finish.' }
         $answer = $request.StandardOutput.ReadToEnd().Trim()
         $errorText = $request.StandardError.ReadToEnd().Trim()
@@ -436,6 +438,18 @@ public static class RevokeVmCapture {
         Wait-For { Has-InternetRule $vs } 45 | Out-Null
         if (Probe-Tcp $vs 'example.com') { throw 'The app kept the whole internet after End now.' }
         Wait-For { -not (Find-Ui 'End internet for vscodiumprobe now') } 15 | Out-Null
+    }
+
+    Check 'Keep on clears a running timer without re-blocking' {
+        Grant-Internet 30
+        Wait-For { try { Probe-Tcp $vs 'example.com' } catch { $false } } 30 | Out-Null
+        if (-not (Find-Ui 'Keep internet on for vscodiumprobe without a timer')) { Show-Panel }
+        Invoke-Ui 'Keep internet on for vscodiumprobe without a timer'
+        Wait-For { -not (Find-Ui 'End internet for vscodiumprobe now') } 15 | Out-Null
+        if (-not (Probe-Tcp $vs 'example.com')) { throw 'Keep on blocked internet access instead of clearing the timer.' }
+        if (Has-InternetRule $vs) { throw 'Keep on re-added the internet block rule.' }
+        Set-Switch 'Internet for vscodiumprobe' $false
+        Wait-For { Has-InternetRule $vs } 45 | Out-Null
     }
 
     Check 'grant that ends while Revoke is closed' {

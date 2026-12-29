@@ -6,17 +6,19 @@ namespace Revoke.Core;
 /// <param name="Family">The package family, for processes running with package identity.</param>
 /// <param name="Started">Creation time as a FILETIME, which also tells a process apart from
 /// a later one that reuses its ID.</param>
-public sealed record Proc(uint Pid, uint Parent, string Name, string? Path, string? Family, long Started);
+/// <param name="CommandLine">Command line read only for non-packaged interpreter processes.</param>
+public sealed record Proc(uint Pid, uint Parent, string Name, string? Path, string? Family, long Started, string? CommandLine = null);
 
 /// <summary>Running processes, which of them have windows, and stopping them along with
 /// everything they started.</summary>
 public static unsafe class Processes
 {
+    const int MaxCommandLineBuffer = 64 * 1024;
     static readonly Lock listing = new();
     static byte[] table = new byte[512 * 1024];
-    /// <summary>Each running process's program and package, by ID and creation time, which
+    /// <summary>Each running process's program, package, and optional command line, by ID and creation time, which
     /// together tell it apart from a later process that reuses the ID.</summary>
-    static Dictionary<(uint Pid, long Started), (string? Path, string? Family)> described = [];
+    static Dictionary<(uint Pid, long Started), (string? Path, string? Family, string? CommandLine)> described = [];
 
     /// <summary>
     /// Every process running now. Windows lists them all in one call, with when each started
@@ -28,7 +30,7 @@ public static unsafe class Processes
         lock (listing)
         {
             var procs = new List<Proc>();
-            var seen = new Dictionary<(uint, long), (string?, string?)>(described.Count);
+            var seen = new Dictionary<(uint, long), (string?, string?, string?)>(described.Count);
             int status;
             while (true)
             {
@@ -56,7 +58,7 @@ public static unsafe class Processes
                         var name = new string(entry->ImageName.Buffer, 0, entry->ImageName.Length / sizeof(char));
                         if (!described.TryGetValue((pid, started), out var found)) found = Describe(pid, started);
                         seen[(pid, started)] = found;
-                        procs.Add(new Proc(pid, parent, name, found.Path, found.Family, started));
+                        procs.Add(new Proc(pid, parent, name, found.Path, found.Family, started, found.CommandLine));
                     }
                     if (entry->NextEntryOffset == 0) break;
                 }
@@ -66,16 +68,16 @@ public static unsafe class Processes
         }
     }
 
-    /// <summary>A process's program and package. Nothing, if Windows won't say, or the
-    /// process ended and its ID went to another one since it was listed.</summary>
-    static (string? Path, string? Family) Describe(uint pid, long started)
+    /// <summary>A process's program, package, and (for non-packaged interpreters) command line.
+    /// Nothing, if Windows won't say, or the process ended and its ID went to another one since it was listed.</summary>
+    static (string? Path, string? Family, string? CommandLine) Describe(uint pid, long started)
     {
         var handle = Native.OpenProcess(Native.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-        if (handle == 0) return (null, null);
+        if (handle == 0) return (null, null, null);
         try
         {
-            if (CreationTime(handle) != started) return (null, null);
-            string? path = null, family = null;
+            if (CreationTime(handle) != started) return (null, null, null);
+            string? path = null, family = null, commandLine = null;
             var buffer = stackalloc char[1024];
             uint size = 1024;
             if (Native.QueryFullProcessImageNameW(handle, 0, buffer, ref size)) path = new string(buffer, 0, (int)size);
@@ -83,11 +85,33 @@ public static unsafe class Processes
             var familyBuffer = stackalloc char[256];
             if (Native.GetPackageFamilyName(handle, ref length, familyBuffer) == 0 && length > 1)
                 family = new string(familyBuffer, 0, (int)length - 1);
-            return (path, family);
+            if (family is null && path is not null && AgentCli.IsInterpreter(path))
+                commandLine = ReadCommandLine(handle);
+            return (path, family, commandLine);
         }
         finally
         {
             Native.CloseHandle(handle);
+        }
+    }
+
+    static string? ReadCommandLine(nint handle)
+    {
+        Native.NtQueryInformationProcess(handle, Native.ProcessCommandLineInformation, null, 0, out var needed);
+        if (needed < (uint)sizeof(Native.UNICODE_STRING) || needed > MaxCommandLineBuffer) return null;
+        var allocSize = Math.Min(MaxCommandLineBuffer, (int)needed + 1024);
+        var buffer = new byte[allocSize];
+        fixed (byte* start = buffer)
+        {
+            var status = Native.NtQueryInformationProcess(handle, Native.ProcessCommandLineInformation, start, (uint)buffer.Length, out _);
+            if (status < 0) return null;
+            var value = *(Native.UNICODE_STRING*)start;
+            if (value.Buffer is null || value.Length == 0) return null;
+            var bufStart = (nuint)start;
+            var bufEnd = bufStart + (nuint)buffer.Length;
+            var strStart = (nuint)value.Buffer;
+            if (strStart < bufStart || strStart + value.Length > bufEnd) return null;
+            return new string(value.Buffer, 0, value.Length / sizeof(char));
         }
     }
 

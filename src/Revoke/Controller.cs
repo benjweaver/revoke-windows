@@ -213,6 +213,77 @@ sealed class Controller
         }
     }
 
+    public async Task<List<Client>> RefreshAndGetHeldAsync(IReadOnlyList<Client> clients, Pane pane)
+    {
+        if (model is null) return [];
+        await gate.WaitAsync();
+        try
+        {
+            var (held, view) = await Task.Run(() =>
+            {
+                model.Refresh(force: true);
+                return (model.HeldClients(clients, pane), Capture(model));
+            });
+            Publish(view);
+            return held;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<int> RequestMinutesAsync(int requested, IEnumerable<Client> held, Pane pane)
+    {
+        if (model is null) return Math.Clamp(requested, 1, AccessRequest.MaxMinutes);
+        await gate.WaitAsync();
+        try
+        {
+            return await Task.Run(() => model.Settings.RequestMinutes(requested, held.Select(c => c.Key), pane));
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<(KnownApp? App, PermissionProfile Profile, bool RevokeOnClose, bool RevokeOnQuit,
+        bool RevokeAfterLimit, int LimitMinutes, bool RevokeOnLock, bool RevokeLimitsInternet)> GetProfileSnapshotAsync(Client client)
+    {
+        if (model is null) return (null, PermissionProfile.Empty, true, false, false, 30, false, false);
+        await gate.WaitAsync();
+        try
+        {
+            return await Task.Run(() => (
+                model.KnownAppFor(client),
+                model.Settings.Profile(client.Key),
+                model.Settings.RevokeOnClose,
+                model.Settings.RevokeOnQuit,
+                model.Settings.RevokeAfterLimit,
+                model.Settings.LimitMinutes,
+                model.Settings.RevokeOnLock,
+                model.Settings.RevokeLimitsInternet));
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public Task SetProfileAsync(Client client, PermissionProfile choices) => Background(m =>
+    {
+        m.Settings.SetProfile(choices, client.Key);
+        m.Settings.Save();
+        m.Refresh(force: true);
+        return null;
+    }, wait: true);
+
+    public Task<Activity?> SetTimerAsync(Client client, Pane pane, NetworkDuration duration, DateTimeOffset? replacing = null) =>
+        ActAsync(m => m.SetTimer(client, pane, duration, replacing));
+
+    public Task<Activity?> AllowNetworkAsync(IReadOnlyList<Client> clients, Pane pane, NetworkDuration duration, string displayName) =>
+        ActAsync(m => m.AllowNetwork(clients, pane, duration, displayName));
+
     public Task<Activity?> AllowLocalNetworkTemporarilyAsync(IReadOnlyList<Client> clients, int minutes, string displayName) =>
         ActAsync(m => m.AllowLocalNetworkTemporarily(clients, minutes, displayName));
 

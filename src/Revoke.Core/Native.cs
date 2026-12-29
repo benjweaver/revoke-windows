@@ -14,6 +14,7 @@ internal static unsafe partial class Native
     public const uint DWMWA_CLOAKED = 14;
 
     public const int SystemProcessInformation = 5;
+    public const int ProcessCommandLineInformation = 60;
     public const int STATUS_INFO_LENGTH_MISMATCH = unchecked((int)0xC0000004);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -49,6 +50,9 @@ internal static unsafe partial class Native
 
     [LibraryImport("ntdll.dll")]
     public static partial int NtQuerySystemInformation(int infoClass, void* buffer, uint length, out uint returnLength);
+
+    [LibraryImport("ntdll.dll")]
+    public static partial int NtQueryInformationProcess(nint processHandle, int infoClass, void* buffer, uint length, out uint returnLength);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     public static partial nint OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);

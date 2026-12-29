@@ -137,6 +137,19 @@ public class InternetHostsTests
         Assert.Equal(
             expectedAntigravity,
             InternetHosts.ForClient(antigravityHelper, "", ["https://accounts.google.com/o/oauth2/auth", "antigravity.google"]));
+
+        // Standalone CLIs resolve built-in hosts from their catalog InternetVendor.
+        Assert.Equal(
+            ["anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com"],
+            InternetHosts.ForClient(Client.Cli("cli:claude"), "", []));
+        Assert.Equal(
+            ["chatgpt.com", "oaistatic.com", "oaiusercontent.com", "openai.com"],
+            InternetHosts.ForClient(Client.Cli("cli:codex"), "", []));
+        Assert.Equal(expectedAntigravity, InternetHosts.ForClient(Client.Cli("cli:agy"), "", []));
+        Assert.Equal(
+            ["cursor-cdn.com", "cursor.com", "cursor.sh", "cursorapi.com"],
+            InternetHosts.ForClient(Client.Cli("cli:cursor-agent"), "", []));
+        Assert.Equal(["example.com"], InternetHosts.ForClient(Client.Cli("cli:copilot"), "", ["example.com"]));
     }
 
     [Fact]

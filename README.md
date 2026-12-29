@@ -40,7 +40,7 @@ in Settings to **Only while running**.
 | Running | The app, its helpers, or its service are running | Stops the app, its whole process tree, and its service (which can start again with Windows or when the app asks) |
 | Startup | It opens when you sign in, as Task Manager's Startup apps list shows | Turns off its startup task or Run entry |
 | Service | A Windows service it installed is allowed to run. Task Manager's Startup apps list leaves these out | Stops the service and keeps it stopped until you switch it back on. **This can break the app**: features that need the service stop working. Revoke asks first |
-| Links | Web pages, emails, documents, and other apps can open it with a link (`claude://`, `codex://`, `claude-cli://`) or a file it opens (`.skill`, `.csv`) | Revoke opens instead, shows you the whole link and who sent it, and opens the app only if you say so (below) |
+| Links | Web pages, emails, documents, and other apps can open it with a link (`claude://`, `codex://`, `claude-cli://`, `t3code://`) or a file it opens (`.skill`, `.csv`) | Revoke opens instead, shows you the whole link and who sent it, and opens the app only if you say so (below) |
 | Screen | It may capture the screen through Windows' screenshot API | Denies it in Settings › Privacy & security |
 | Camera, Mic, Location | It's allowed to use them | Denies it. A red dot means it's using one right now |
 | Network | Devices on your network can connect to it, or it can reach them | Switches off its inbound firewall rules and blocks it from your local network (asks for admin) |
@@ -91,11 +91,15 @@ start it before Revoke sets it back), Revoke stops it.
 **Revoke all watched** does every column for every watched app, stopping them included,
 behind one admin prompt. Claude, ChatGPT, Cursor, Windsurf and Devin
 Desktop, Zed, VS Code, VSCodium, Void, Kiro, Trae and Trae CN, Google Antigravity (and
-Antigravity IDE), DeepSeek's apps, CodeBuddy, and the GitHub Copilot app are watched by
-default; any other app with a window open can be added in Settings. A watched program that only runs
-because another watched app started it (Codex's node and code-mode helpers, Claude Code
-inside Claude) shows in that app's row, and stops with it. A line under an app's name
-says what it is when its name doesn't, like "Includes Codex" under ChatGPT.
+Antigravity IDE), DeepSeek's apps, CodeBuddy, OpenCode Desktop, T3 Code (and T3 Code Dev),
+and the GitHub Copilot app are watched by default; any other app with a window open can be
+added in Settings. Revoke also watches standalone coding-agent CLIs outside an app: `t3`,
+`claude`, `codex`, `agy`, `cursor-agent`, `grok`, `copilot`, `kiro-cli`, `opencode`, `pi`,
+`muse`, `fx`, `devin`, `gemini`, and `droid`, plus T3 Code's managed tools under
+`%USERPROFILE%\.t3\tools\` (such as ACP agents and `cloudflared`). A watched program that
+only runs because another watched app started it (Codex's node and code-mode helpers,
+Claude Code inside Claude) shows in that app's row, and stops with it. A line under an
+app's name says what it is when its name doesn't, like "Includes Codex" under ChatGPT.
 
 **End all tasks**, beside it and in the tray menu, only stops the watched apps,
 everything they started, and their services, leaving the other switches as they are. To
@@ -106,9 +110,12 @@ window to close.
 Below the watched apps, the panel lists other apps allowed to capture the screen.
 Right-click one to watch it, or to hide it from that list, like Snipping Tool; hidden
 apps are listed in Settings, where you can show them again. Hiding an app doesn't change
-its access. Right-click a watched app to stop watching it.
+its access. Right-click a watched app to stop watching it, open its **Permission profile…**, or (for
+packaged apps) open **Review in Settings** for Screen capture, Camera, Microphone, or
+Location without revoking first.
 
-It can also act automatically, if you turn these on in Settings:
+It can also act automatically, if you turn these on in Settings (or override them per app
+in its Permission profile):
 
 - **when an app's last window closes** (on unless you switch it off). Claude and ChatGPT
   keep running in the notification area after you close their windows. This stops them
@@ -128,11 +135,43 @@ Otherwise they leave service startup settings and firewall rules alone, unless y
 **Limit the internet on automatic stops too** in Settings. What needs admin rights goes
 through the installed helper, without a UAC prompt.
 
+## Permission profiles
+
+Right-click an app in the panel and choose **Permission profile…**, or go to
+**Settings › Watched apps** and choose **Profile…** or **Custom…**. Revoke saves choices
+locally in `%APPDATA%\Revoke\settings.json` by client key (`pkg:`, `exe:`, or `cli:`).
+**Use defaults** followed by **Save** resets only the selected app.
+
+- **Local network** and **Internet** control how long a block is lifted when you switch
+  access on (including from the **All watched apps** row) when the admin helper is
+  running. Each starts at **Keep on**. Choose a timer to restore the restriction
+  automatically; this also shortens longer timed requests.
+- **Limit the internet** determines whether automatic stops also restrict ongoing
+  Internet access to the app's provider and your extra allowed hosts.
+- **Stop automatically** can inherit global settings or set a separate time limit
+  (including **Off**), last-window-close rule, quit rule, and lock/sleep rule. These
+  apply to watched apps while Revoke is running. **Revoke all watched** still covers
+  every watched app.
+
+A newly chosen time limit counts from **Save**. Saving a profile leaves active network
+timers alone. Profiles stay editable after an app quits.
+
+## Starting a network timer
+
+Choose **Allow temporarily** at the top of the panel or right-click a restricted app.
+Select the app and either Local network or Internet, then choose 1, 5, 10, 15, or 30
+minutes, or 1, 2, or 4 hours. You can do this before an app asks, while the admin helper
+is running.
+
+Under **On for now**, **Change time** sets a new duration starting now (shortening or
+extending the timer without re-blocking). **Keep on** removes the timer without
+disconnecting, and **End now** restores the block immediately.
+
 ### Asking for access
 
 An app or agent can ask Revoke to lift a local network or Internet block, or open
-Windows Settings for a privacy permission. Revoke shows a Yes/No prompt and changes
-nothing unless you choose Yes. From a terminal:
+Windows Settings for a privacy permission. Revoke shows a confirmation prompt and changes
+nothing unless you say yes. From a terminal:
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Revoke\Revoke.exe" --request "revoke://request?access=local-network&minutes=15&reason=Reach%20the%20test%20VM"
@@ -140,15 +179,21 @@ nothing unless you choose Yes. From a terminal:
 
 The access names are `local-network`, `internet`, `screen`, `camera`, `microphone`,
 and `location`. `revoke://request?...` links work too. Revoke traces the requesting
-process where it can; a link may only carry an unverified app name, which the prompt
-labels as such. With the admin helper running, a network or Internet grant lasts for
-the requested time (up to four hours), and Revoke retries if the helper is unavailable
-when it expires. Without the helper, the prompt says the grant has no automatic end.
+process where it can (including known standalone CLIs and `cli:` keys); a link may only
+carry an unverified app name, which the prompt labels as such.
+
+For traced Local network or Internet requests while the admin helper is running, **Allow
+for** lifts the restriction for the shortest of the request and the affected apps' profile
+timers (up to four hours), and **Keep on** lifts it without a timer (only you can choose
+**Keep on**; a link cannot request it). Unverified requests only offer timed access (no
+**Keep on**). Revoke waits until the firewall change succeeds before replying `yes`.
+For privacy permissions, **Open Settings** opens Windows Settings without setting a
+timer. Without the helper, the prompt says a network grant has no automatic end.
 
 While access is on for now, the panel says so: the switch shows a clock and the time left,
-and a strip at the top lists everything that's on for now. **End now** there, or switching
-the switch off, takes it back without waiting. Revoke has to be running to take access
-back; if it quits first, it does so the next time it runs.
+and a strip at the top lists everything that's on for now, with **Change time**,
+**Keep on**, and **End now**. Revoke has to be running to take access back; if it quits
+first, it does so the next time it runs.
 
 Everything Revoke does is logged, in `%LOCALAPPDATA%\Revoke\Revoke.log`: each change,
 each automatic stop, and each link it stood in for, with what you answered.
@@ -213,8 +258,12 @@ as described under [Build](#build).
   access your camera"). For a program like Claude Code, Revoke shows when it's using
   one, but can't switch it off for that program alone; stopping it ends the use.
 - **Firewall rules name programs, not process trees.** A command an app runs, like
-  `curl`, isn't covered by the app's block. DNS stays open so the internet keeps
-  working, since Chromium-based apps send it straight to the router.
+  `curl`, isn't covered by the app's block. Script-based coding-agent CLIs running inside
+  a shared runtime (such as `node.exe`, `bun.exe`, `cmd.exe`, `pwsh.exe`, or `python.exe`)
+  are still tracked, stopped, and time-limited by Revoke, and traced on access requests,
+  but Windows Firewall cannot isolate them without blocking every script that shares that
+  runtime. DNS stays open so the internet keeps working, since Chromium-based apps send it
+  straight to the router.
 - **Updates move programs.** Packaged apps install each version in a new folder. When
   that happens after Revoke blocked an app, the Network switch shows a warning; switch
   it off again to cover the new version.
@@ -290,9 +339,8 @@ Explorer too.
 ## Links
 
 A stopped agent isn't out of reach. Any web page can ask the browser to open a
-`claude://`, `codex://`, or `claude-cli://` link (Claude Code handles the last one, with
-`--handle-uri`), and the app starts with whatever the link carries; a downloaded
-`.skill` file opens in Codex. That can hand an agent instructions while you're away, or dressed
+`claude://`, `codex://`, `claude-cli://`, or `t3code://` (`t3code-dev://`) link, and the
+app starts with whatever the link carries; a downloaded `.skill` file opens in Codex. That can hand an agent instructions while you're away, or dressed
 up as something else: prompt injection that doesn't wait for the app to be open.
 
 Switching **Links** off puts Revoke in the app's place for every link scheme and file

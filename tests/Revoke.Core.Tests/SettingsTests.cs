@@ -11,7 +11,7 @@ public class SettingsTests
         var settings = JsonSerializer.Deserialize<Settings>("""
             {"Added":null,"Removed":null,"Hidden":null,"DisabledRules":null,
              "ServiceStarts":null,"KeepStopped":["ExampleService"],"BlockLinks":null,
-             "ExtraInternetHosts":null,"LimitMinutes":999}
+             "ExtraInternetHosts":null,"Profiles":null,"LimitMinutes":999}
             """);
 
         Assert.NotNull(settings);
@@ -25,6 +25,7 @@ public class SettingsTests
         Assert.Contains("exampleservice", settings.KeepStopped);
         Assert.Empty(settings.BlockLinks);
         Assert.Empty(settings.ExtraInternetHosts);
+        Assert.Empty(settings.Profiles);
         Assert.Equal(30, settings.LimitMinutes);
     }
 }

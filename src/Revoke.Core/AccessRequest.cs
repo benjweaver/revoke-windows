@@ -25,6 +25,13 @@ public sealed record AccessRequest(Pane Pane, int Minutes, string? Reason, strin
     public const int ReasonLimit = 300;
     public const int MaxUrlChars = 4096;
 
+    public Pane? NetworkPane => Pane is Pane.Network or Pane.Internet ? Pane : null;
+
+    /// <summary>Only the person answering a verified network request can remove its timer
+    /// when the helper is running; a URL never chooses this.</summary>
+    public bool OffersOngoingAccess(bool isClaimed, bool helperRunning) =>
+        NetworkPane is not null && !isClaimed && helperRunning;
+
     /// <summary>The names a link uses for each kind of access Revoke can be asked for.
     /// Running, Startup, Service, and Links aren't here: an agent has no business
     /// switching those on for itself.</summary>
@@ -125,7 +132,13 @@ public sealed record AccessRequest(Pane Pane, int Minutes, string? Reason, strin
             if (current.Pid != selfPid && current.Path is { } path
                 && !Path.GetFileName(path).Equals("Revoke.exe", StringComparison.OrdinalIgnoreCase))
             {
-                var client = current.Family is { } family ? Client.Package(family) : Client.FromPath(path);
+                Client client;
+                if (current.Family is { } family)
+                    client = Client.Package(family);
+                else if (AgentCli.CanonicalId(path, arguments: AgentCli.ParseCommandLine(current.CommandLine)) is { } cliId)
+                    client = Client.Cli(cliId);
+                else
+                    client = Client.FromPath(path);
                 if (!result.Contains(client)) result.Add(client);
             }
             if (current.Parent == 0 || current.Parent == current.Pid) break;

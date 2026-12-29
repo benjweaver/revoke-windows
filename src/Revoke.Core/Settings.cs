@@ -22,8 +22,11 @@ public sealed class Settings
         "microsoft vs code", "microsoft vs code insiders", "vscodium", "void",
         "antigravity", "antigravity ide", "kiro", "trae", "trae cn", "github copilot",
         "codebuddy", "codebuddy cn",
+        "cursor", "t3code", "t3code-dev", "t3 code", "t3 code (beta)", "t3 code (dev)",
+        "opencode", "opencode desktop", "zed", "zed preview",
     ];
     public static readonly int[] TimeLimits = [15, 30, 60, 120, 240];
+    public static readonly int[] TimerChoices = [1, 5, 10, 15, 30, 60, 120, 240];
 
     /// <summary>Stop a watched app, and revoke its access, once its last window closes,
     /// rather than leaving it in the notification area.</summary>
@@ -61,6 +64,8 @@ public sealed class Settings
     /// quit or crashed meanwhile still takes it back the next time it runs.</summary>
     public Dictionary<string, DateTimeOffset> NetworkAllowances { get; set; } = [];
     public Dictionary<string, DateTimeOffset> InternetAllowances { get; set; } = [];
+    /// <summary>Per-app timer and automatic revocation overrides, by client key.</summary>
+    public Dictionary<string, SavedProfile> Profiles { get; set; } = [];
     /// <summary>The time limit never counts from before it was switched on.</summary>
     public DateTimeOffset LimitStart { get; set; }
     /// <summary>Settings open by themselves only the first time, to set Revoke up.</summary>
@@ -102,6 +107,16 @@ public sealed class Settings
         BlockLinks ??= [];
         NetworkAllowances ??= [];
         InternetAllowances ??= [];
+        Profiles ??= [];
+        var repairedProfiles = new Dictionary<string, SavedProfile>();
+        foreach (var (key, saved) in Profiles)
+        {
+            if (string.IsNullOrWhiteSpace(key) || saved is null) continue;
+            var choices = (saved.Choices ?? PermissionProfile.Empty).Validated();
+            if (choices.IsDefault && saved.LimitStart is null) continue;
+            repairedProfiles[key] = new SavedProfile { Choices = choices, LimitStart = saved.LimitStart };
+        }
+        Profiles = repairedProfiles;
         ExtraInternetHosts = InternetHosts.Parse(string.Join(',', ExtraInternetHosts ?? []));
     }
 
@@ -115,7 +130,91 @@ public sealed class Settings
     }
 
     public static bool WatchedByDefault(Client client, string publisher) =>
-        WatchedVendors.Contains(Client.VendorKey(publisher)) || InWatchedFolder(client);
+        (client.IsCli && AgentCli.ById.ContainsKey(client.Key))
+        || WatchedVendors.Contains(Client.VendorKey(publisher))
+        || publisher.StartsWith("T3 Tools", StringComparison.OrdinalIgnoreCase)
+        || InWatchedFolder(client);
+
+    /// <summary>Developer key for quit grouping. Standalone CLIs are their own vendor so
+    /// quitting a desktop app doesn't revoke them (except <c>cli:claude</c>, which shares Anthropic).</summary>
+    public static string VendorOf(Client client, string publisher) =>
+        client.IsCli
+            ? (AgentCli.ById.TryGetValue(client.Key, out var cli) && cli.VendorOverride is { } vo ? vo : client.Key.ToLowerInvariant())
+            : Client.VendorKey(publisher);
+
+    public List<Client> ProfiledClients => Profiles
+        .Where(pair => !pair.Value.Choices.IsDefault)
+        .Select(pair => Client.FromKey(pair.Key))
+        .OfType<Client>()
+        .ToList();
+
+    public PermissionProfile Profile(string clientKey) =>
+        Profiles.TryGetValue(clientKey, out var saved) ? saved.Choices.Validated() : PermissionProfile.Empty;
+
+    public bool HasCustomProfile(string clientKey) => !Profile(clientKey).IsDefault;
+
+    public void SetProfile(PermissionProfile choices, string clientKey, DateTimeOffset? now = null)
+    {
+        var previous = Profile(clientKey);
+        var next = choices.Validated();
+        if (previous == next) return;
+        var start = Profiles.TryGetValue(clientKey, out var existing) ? existing.LimitStart : null;
+        if (previous.LimitMinutes != next.LimitMinutes)
+        {
+            // A newly chosen limit counts from now. Returning to a global limit also starts
+            // a fresh interval so existing grants aren't revoked on the spot.
+            var enabled = next.LimitMinutes is { } minutes ? minutes > 0 : RevokeAfterLimit;
+            start = enabled ? (now ?? DateTimeOffset.Now) : null;
+        }
+        if (next.IsDefault && start is null) Profiles.Remove(clientKey);
+        else Profiles[clientKey] = new SavedProfile { Choices = next, LimitStart = start };
+    }
+
+    public bool HasTimeLimits =>
+        RevokeAfterLimit || Profiles.Values.Any(p => p.Choices.LimitMinutes is > 0);
+
+    public AccessLimit? TimeLimit(Client client, string publisher)
+    {
+        if (!IsWatched(client, publisher)) return null;
+        var saved = Profiles.GetValueOrDefault(client.Key);
+        var start = saved?.LimitStart ?? DateTimeOffset.MinValue;
+        if (saved?.Choices.LimitMinutes is { } minutes)
+            return minutes == 0 ? null : new AccessLimit(minutes, start);
+        if (!RevokeAfterLimit) return null;
+        return new AccessLimit(LimitMinutes, LimitStart > start ? LimitStart : start);
+    }
+
+    public bool ShouldRevoke(Client client, string publisher, RevocationTrigger trigger)
+    {
+        if (!IsWatched(client, publisher)) return false;
+        var profile = Profile(client.Key);
+        return trigger switch
+        {
+            RevocationTrigger.Manual => true,
+            RevocationTrigger.Close => profile.RevokeOnClose ?? RevokeOnClose,
+            RevocationTrigger.Quit q =>
+                (q.Vendor.Length == 0 ? client == q.QuittingClient : VendorOf(client, publisher) == q.Vendor)
+                && (profile.RevokeOnQuit ?? RevokeOnQuit),
+            RevocationTrigger.Lock => profile.RevokeOnLock ?? RevokeOnLock,
+            _ => false,
+        };
+    }
+
+    public bool LimitsInternetOnRevoke(string clientKey) =>
+        Profile(clientKey).RevokeLimitsInternet ?? RevokeLimitsInternet;
+
+    /// <summary>One answer covers the whole chain. Never offer more timed access than
+    /// requested or than any affected app's profile allows.</summary>
+    public int RequestMinutes(int requested, IEnumerable<string> clientKeys, Pane pane)
+    {
+        var result = Math.Clamp(requested, 1, AccessRequest.MaxMinutes);
+        foreach (var key in clientKeys)
+        {
+            if (Profile(key).NetworkMinutes(pane) is { } limit)
+                result = Math.Min(result, limit);
+        }
+        return result;
+    }
 
     static bool InWatchedFolder(Client client) =>
         client.Kind == ClientKind.Exe

@@ -53,8 +53,25 @@ public class ClientTests
     [InlineData(@"C:\Users\dev\AppData\Local\Programs\Trae CN\Trae CN.exe", "Beijing Yinli Catapult Technology Co., Ltd.", true)]
     [InlineData(@"C:\Users\dev\AppData\Local\Programs\CodeBuddy\CodeBuddy.exe", "", true)]
     [InlineData(@"C:\Users\dev\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe", "Google LLC", true)]
+    [InlineData(@"C:\Users\dev\AppData\Local\Programs\t3code\T3 Code (Beta).exe", "T3 Tools Inc", true)]
+    [InlineData(@"C:\Users\dev\AppData\Local\Programs\t3code-dev\T3 Code (Dev).exe", "", true)]
+    [InlineData(@"C:\Users\dev\AppData\Local\Programs\OpenCode Desktop\OpenCode.exe", "", true)]
+    [InlineData(@"C:\Users\dev\AppData\Local\Programs\Zed\Zed.exe", "", true)]
     public void CodingAgentsAreWatchedByDefault(string path, string publisher, bool watched) =>
         Assert.Equal(watched, Settings.WatchedByDefault(Client.FromPath(path), publisher));
+
+    [Fact]
+    public void CliKeysRoundTripAndAreWatchedByDefault()
+    {
+        var cli = Client.Cli("cli:codex");
+        Assert.Equal(ClientKind.Cli, cli.Kind);
+        Assert.True(cli.IsCli);
+        Assert.Equal("cli:codex", cli.Key);
+        Assert.Equal(cli, Client.FromKey(cli.Key));
+        Assert.Equal(cli, Client.Cli("codex"));
+        Assert.True(Settings.WatchedByDefault(cli, ""));
+        Assert.False(Settings.WatchedByDefault(Client.Cli("cli:unknown"), ""));
+    }
 
     [Fact]
     public void ProgramsComeOutOfCommandLines()
@@ -78,7 +95,7 @@ public class ClientTests
     [Fact]
     public void KeysRoundTrip()
     {
-        foreach (var client in new[] { Client.Package("A_b"), Client.FromPath(@"c:\x\1.2.3\y.exe") })
+        foreach (var client in new[] { Client.Package("A_b"), Client.Cli("cli:agy"), Client.FromPath(@"c:\x\1.2.3\y.exe") })
             Assert.Equal(client, Client.FromKey(client.Key));
     }
 

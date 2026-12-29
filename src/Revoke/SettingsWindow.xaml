@@ -69,13 +69,13 @@
           <TextBlock Text="When you lock the PC or it sleeps" VerticalAlignment="Center" />
           <ToggleSwitch x:Name="RevokeOnLock" Grid.Column="1" Toggled="Option_Toggled" AutomationProperties.Name="When you lock the PC or it sleeps" />
         </Grid>
-        <TextBlock Style="{StaticResource Footer}" Text="Stopping automatically also switches off links, startup, and the privacy switches, so nothing can open an app that was stopped behind your back. It also ends local network or internet access you allowed for a while. Other firewall rules and services stay as they are, except as you choose under Internet. Revoke all watched covers everything." />
+        <TextBlock Style="{StaticResource Footer}" Text="These defaults apply to watched apps unless you customize their profiles below. Stopping automatically also switches off links, startup, and the privacy switches, so nothing can open an app that was stopped behind your back. It also ends local network or internet access you allowed for a while. Other firewall rules and services stay as they are, except as you choose under Internet or in an app's profile. Revoke all watched covers everything." />
       </StackPanel>
 
       <StackPanel Spacing="4">
         <TextBlock Text="Watched apps" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
         <StackPanel x:Name="Apps" Spacing="4" />
-        <TextBlock Style="{StaticResource Footer}" Text="Revoke all watched and the automatic stops cover these. Claude, ChatGPT, Cursor, Antigravity, DeepSeek, and the other coding agents and editors Revoke knows are watched unless you switch them off; any other app with a window open can be added. Helpers an app starts are stopped along with it." />
+        <TextBlock Style="{StaticResource Footer}" Text="Use Profile to set timers and automatic stop rules for one app. Revoke all watched still covers every watched app. Claude, ChatGPT, Cursor, Antigravity, DeepSeek, T3 Code, OpenCode, and the other coding agents, editors, and standalone CLIs Revoke knows are watched unless you switch them off; any other app with a window open can be added. Helpers an app starts are stopped along with it." />
       </StackPanel>
 
       <StackPanel Spacing="4">
@@ -88,7 +88,7 @@
           </StackPanel>
           <Button x:Name="GiveLinksBack" Grid.Column="1" Content="Give back" Click="GiveLinksBack_Click" />
         </Grid>
-        <TextBlock Style="{StaticResource Footer}" Text="Web pages, emails, and documents can open an agent with a link (claude://, codex://, claude-cli://) or a file (.skill), carrying instructions for it, even while it's stopped. Switch an app's Links off in the panel and Windows opens Revoke instead, which shows you the link and opens the app only if you say yes." />
+        <TextBlock Style="{StaticResource Footer}" Text="Web pages, emails, and documents can open an agent with a link (claude://, codex://, claude-cli://, t3code://) or a file (.skill), carrying instructions for it, even while it's stopped. Switch an app's Links off in the panel and Windows opens Revoke instead, which shows you the link and opens the app only if you say yes." />
       </StackPanel>
 
       <StackPanel Spacing="4">
@@ -176,7 +176,7 @@
         <TextBlock Style="{StaticResource Hint}" Text="• Windows has no permission for controlling other apps or reading the screen: any app you run can do both. Stopping the app is the only way to take that away, which is why Revoke stops apps rather than only switching settings off." />
         <TextBlock Style="{StaticResource Hint}" Text="• The screen capture switch only covers Windows' screenshot API. Older ways of reading the screen don't ask." />
         <TextBlock Style="{StaticResource Hint}" Text="• Desktop programs like Claude Code share one camera, microphone, and location switch with every other desktop program, so Revoke can show when they use one but not switch it off for them alone." />
-        <TextBlock Style="{StaticResource Hint}" Text="• Firewall rules name programs, not process trees: a command an app runs, like curl, isn't covered by the app's block." />
+        <TextBlock Style="{StaticResource Hint}" Text="• Firewall rules name programs, not process trees: a command an app runs, like curl, isn't covered by the app's block. Script-based CLIs running inside a shared runtime like node.exe can still be tracked and stopped, but can't be isolated by Windows Firewall without blocking the runtime." />
         <TextBlock Style="{StaticResource Hint}" Text="• Links only cover what goes through Windows' link and file handling. A program already running as you can start an app directly, with its own command line or its app execution alias." />
         <TextBlock Style="{StaticResource Hint}" Text="• Windows doesn't ask before one program drives another through COM or UI Automation, or reads its files. There's no permission to take away, so stopping the app is the lever." />
         <TextBlock Style="{StaticResource Hint}" Text="• Revoke only switches access on by opening Settings, where you grant it yourself." />
