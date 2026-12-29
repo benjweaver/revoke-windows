@@ -104,6 +104,39 @@ public class AccessRequestTests
     }
 
     [Fact]
+    public void OffersOngoingAccessOnlyForVerifiedNetworkRequestsWithHelper()
+    {
+        var net = AccessRequest.Parse("revoke://request?access=local-network&minutes=10")!;
+        var internet = AccessRequest.Parse("revoke://request?access=internet&minutes=10")!;
+        var screen = AccessRequest.Parse("revoke://request?access=screen")!;
+
+        Assert.Equal(Pane.Network, net.NetworkPane);
+        Assert.Equal(Pane.Internet, internet.NetworkPane);
+        Assert.Null(screen.NetworkPane);
+
+        Assert.True(net.OffersOngoingAccess(isClaimed: false, helperRunning: true));
+        Assert.True(internet.OffersOngoingAccess(isClaimed: false, helperRunning: true));
+        Assert.False(net.OffersOngoingAccess(isClaimed: true, helperRunning: true));
+        Assert.False(net.OffersOngoingAccess(isClaimed: false, helperRunning: false));
+        Assert.False(screen.OffersOngoingAccess(isClaimed: false, helperRunning: true));
+    }
+
+    [Fact]
+    public void TracesCliAndInterpretedScriptsBehindRequestingProcess()
+    {
+        var procs = new[]
+        {
+            new Proc(10, 1, "codex.exe", @"C:\Users\dev\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe", null, 1),
+            new Proc(20, 10, "node.exe", @"C:\Program Files\nodejs\node.exe", null, 2,
+                CommandLine: "\"C:\\Program Files\\nodejs\\node.exe\" \"C:\\Users\\dev\\AppData\\Roaming\\npm\\copilot.js\""),
+            new Proc(30, 20, "Revoke.exe", @"C:\Program Files\Revoke\Revoke.exe", null, 3),
+        };
+
+        Assert.Equal([Client.Cli("cli:copilot"), Client.Cli("cli:codex")],
+            AccessRequest.AppsBehind(30, procs, selfPid: 1));
+    }
+
+    [Fact]
     public void DescribesArbitraryDurationsAccurately()
     {
         Assert.Equal("1 minute", Settings.Describe(1));

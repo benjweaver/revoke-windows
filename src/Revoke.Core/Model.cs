@@ -55,7 +55,7 @@ public sealed record Activity(DateTimeOffset At, string Text, bool IsError)
     public static Activity Now(string text, bool isError = false) => new(DateTimeOffset.Now, text, isError);
 }
 
-public sealed record KnownApp(Client Client, string Name, string Publisher, bool Watched, AppLogo? Icon, string? Role = null);
+public sealed record KnownApp(Client Client, string Name, string Publisher, bool Watched, AppLogo? Icon, string? Role = null, bool HasCustomProfile = false);
 
 /// <summary>What every source says right now, gathered into one row per app, and
 /// everything that revokes access. Not thread-safe: one caller at a time.</summary>
@@ -91,6 +91,7 @@ public sealed class Model
         /// <summary>Watched programs this app started, which show in its row rather than their own.</summary>
         public List<Client> Helpers = [];
         public Client? HelperOf;
+        public bool InstalledCli;
     }
 
     /// <summary>Per-client memory between ticks, for the automatic revocations.</summary>
@@ -141,6 +142,7 @@ public sealed class Model
 
     List<Package> packages = [];
     List<Service> services = [];
+    Dictionary<string, CliInstall> installedClis = new(StringComparer.OrdinalIgnoreCase);
     DateTime packagesRead = DateTime.MinValue;
     readonly Dictionary<string, string?> signers = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string?> descriptions = new(StringComparer.OrdinalIgnoreCase);
@@ -181,6 +183,7 @@ public sealed class Model
         {
             if (force || !Packages.FullNames().SetEquals(packages.Select(p => p.FullName))) packages = Packages.Installed();
             services = Services.Read();
+            installedClis = AgentCli.All.ToDictionary(c => c.Id, c => AgentCli.ScanInstalled(c.Id), StringComparer.OrdinalIgnoreCase);
             programsExist.Clear();
             clientsByPath.Clear();
             packagesRead = DateTime.UtcNow;
@@ -208,30 +211,36 @@ public sealed class Model
             f.Package = package;
             foreach (var exe in package.Executables) f.Programs.Add(Path.Combine(package.InstallPath, exe));
         }
+        foreach (var cli in AgentCli.All)
+        {
+            if (!installedClis.TryGetValue(cli.Id, out var install) || install.PrimaryPath is null) continue;
+            var f = For(Client.Cli(cli.Id));
+            f.InstalledCli = true;
+            f.Name = cli.Name;
+            f.Programs.UnionWith(install.Executables);
+        }
         var windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         foreach (var proc in procs)
         {
             if (proc.Pid == self) continue;
-            Client client;
-            if (proc.Family is { } family) client = Client.Package(family);
-            else if (proc.Path is { } path && !path.StartsWith(windowsDir, StringComparison.OrdinalIgnoreCase)) client = ClientOf(path);
-            else continue;
+            var client = ClientOf(proc, windowsDir);
+            if (client is null) continue;
             var f = For(client);
-            if (proc.Path is { } p) f.Programs.Add(p);
+            if (proc.Path is { } p && !AgentCli.IsSharedInterpreter(p)) f.Programs.Add(p);
             f.Procs.Add(proc);
         }
         var consent = Consent.Read();
-        foreach (var (client, entries) in consent.Entries) For(client).Consent = entries;
-        foreach (var entry in Startup.Read(packages)) For(entry.Client).Startup.Add(entry);
+        foreach (var (client, entries) in consent.Entries) For(CanonicalClient(client)).Consent = entries;
+        foreach (var entry in Startup.Read(packages)) For(CanonicalClient(entry.Client)).Startup.Add(entry);
         foreach (var service in services)
         {
-            var f = For(service.Client);
+            var f = For(CanonicalClient(service.Client));
             f.Programs.Add(service.Program);
             f.Services.Add(service);
         }
         foreach (var handler in links)
         {
-            var f = For(handler.Client);
+            var f = For(CanonicalClient(handler.Client));
             if (handler.Program is { } program && ProgramExists(program)) f.Programs.Add(program);
             f.Links.Add(handler);
         }
@@ -239,37 +248,56 @@ public sealed class Model
         {
             if (rule.RevokeClient is { } client)
             {
-                For(client).Blocks.Add(rule);
+                For(CanonicalClient(client)).Blocks.Add(rule);
             }
             else if (rule.RevokeInternetClient is { } internetClient)
             {
-                For(internetClient).InternetBlocks.Add(rule);
+                For(CanonicalClient(internetClient)).InternetBlocks.Add(rule);
             }
             else if (rule.Inbound && rule.Allow && rule.Program is { } program)
             {
                 var f = For(ClientOf(program));
-                if (ProgramExists(program)) f.Programs.Add(program);
+                if (ProgramExists(program) && !AgentCli.IsSharedInterpreter(program)) f.Programs.Add(program);
                 f.Inbound.Add(rule);
             }
         }
-        // Access that's on for now keeps its app listed, so there's something to take back
-        // even from a desktop program that isn't running and has no rules left.
-        foreach (var key in Settings.NetworkAllowances.Keys.Union(Settings.InternetAllowances.Keys))
+        // Access that's on for now, or a saved profile, keeps its app listed so there's
+        // something to take back or edit even after a desktop program or CLI quits.
+        foreach (var key in Settings.NetworkAllowances.Keys
+            .Union(Settings.InternetAllowances.Keys)
+            .Union(Settings.Profiles.Where(p => !p.Value.Choices.IsDefault).Select(p => p.Key)))
         {
-            if (Client.FromKey(key) is { Kind: ClientKind.Exe } client && Client.Expand(client.Id) is { Count: > 0 } programs)
+            if (Client.FromKey(key) is not { } parsed) continue;
+            var client = CanonicalClient(parsed);
+            if (client.Kind == ClientKind.Exe && Client.Expand(client.Id) is { Count: > 0 } programs)
                 For(client).Programs.UnionWith(programs);
+            else if (client.Kind == ClientKind.Cli && AgentCli.ById.ContainsKey(client.Key)
+                && (all.ContainsKey(client) || (installedClis.TryGetValue(client.Key, out var cliInstall) && cliInstall.PrimaryPath is not null)))
+                For(client);
         }
         // Rules Revoke switched off no longer show as active, but stay this client's.
         foreach (var (key, f) in all)
         {
-            var ours = Settings.DisabledRules.GetValueOrDefault(key.Key) ?? [];
+            var ours = DisabledRuleIds(key, f);
             f.Inbound.RemoveAll(r => !r.Active && !ours.Contains(r.Id));
         }
 
-        // Desktop programs get their name and developer from their files.
+        // Desktop programs and standalone CLIs get their name and developer from their files.
         foreach (var (client, f) in all)
         {
             if (f.Package is not null) continue;
+            if (client.IsCli)
+            {
+                if (AgentCli.ById.TryGetValue(client.Key, out var cli)) f.Name = cli.Name;
+                var cliPath = f.Procs.Select(p => p.Path).FirstOrDefault(p => p is not null && !AgentCli.IsSharedInterpreter(p))
+                    ?? f.Programs.FirstOrDefault();
+                if (cliPath is not null)
+                {
+                    if (!signers.TryGetValue(cliPath, out var pub)) signers[cliPath] = pub = Signer.Organization(cliPath);
+                    f.Publisher = pub;
+                }
+                continue;
+            }
             var path = f.Procs.Select(p => p.Path).FirstOrDefault(p => p is not null) ?? f.Programs.FirstOrDefault();
             if (path is null) continue;
             if (!signers.TryGetValue(path, out var publisher)) signers[path] = publisher = Signer.Organization(path);
@@ -287,8 +315,39 @@ public sealed class Model
     bool ProgramExists(string path) =>
         programsExist.TryGetValue(path, out var exists) ? exists : programsExist[path] = File.Exists(path);
 
+    Client? ClientOf(Proc proc, string windowsDir)
+    {
+        if (proc.Family is { } family) return Client.Package(family);
+        if (proc.Path is not { } path) return null;
+        if (AgentCli.CanonicalId(path, arguments: AgentCli.ParseCommandLine(proc.CommandLine)) is { } cliId)
+            return Client.Cli(cliId);
+        return path.StartsWith(windowsDir, StringComparison.OrdinalIgnoreCase) ? null : ClientOf(path);
+    }
+
     Client ClientOf(string path) =>
-        clientsByPath.TryGetValue(path, out var client) ? client : clientsByPath[path] = Client.FromPath(path);
+        clientsByPath.TryGetValue(path, out var client) ? client
+        : clientsByPath[path] = AgentCli.CanonicalId(path) is { } cliId ? Client.Cli(cliId) : Client.FromPath(path);
+
+    static Client CanonicalClient(Client client) =>
+        client.Kind == ClientKind.Exe && AgentCli.CanonicalId(client.Id) is { } cliId ? Client.Cli(cliId) : client;
+
+    HashSet<string> DisabledRuleIds(Client client, Facts f)
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in BlockKeys(client, f).Union(InternetBlockKeys(client, f)))
+        {
+            if (Settings.DisabledRules.TryGetValue(key, out var list)) ids.UnionWith(list);
+        }
+        return ids;
+    }
+
+    static List<string> BlockKeys(Client client, Facts f) =>
+        f.Blocks.Select(r => r.RevokeClient?.Key).OfType<string>().Prepend(client.Key)
+            .Distinct(StringComparer.Ordinal).ToList();
+
+    static List<string> InternetBlockKeys(Client client, Facts f) =>
+        f.InternetBlocks.Select(r => r.RevokeInternetClient?.Key).OfType<string>().Prepend(client.Key)
+            .Distinct(StringComparer.Ordinal).ToList();
 
     /// <summary>
     /// Agents start helpers of their own (Codex runs node, node_repl and a code-mode
@@ -344,9 +403,9 @@ public sealed class Model
             var screenAllowed = f.Consent.TryGetValue(Capability.ScreenCapture, out var screen) && screen.Access == Access.Allowed && !screen.Shared;
             // Desktop programs that have only ever touched the shared switches, and aren't
             // running, have nothing left to revoke.
-            var present = f.Package is not null || f.Procs.Count > 0 || f.Startup.Count > 0 || f.Services.Count > 0
+            var present = f.Package is not null || f.InstalledCli || f.Procs.Count > 0 || f.Startup.Count > 0 || f.Services.Count > 0
                 || f.Links.Count > 0 || f.Inbound.Count > 0 || f.Blocks.Count > 0 || f.InternetBlocks.Count > 0
-                || HasAllowance(client);
+                || HasAllowance(client) || Settings.HasCustomProfile(client.Key);
             if (!present || !(isWatched || screenAllowed) || f.HelperOf is not null) continue;
             if (!isWatched && Settings.Hidden.Contains(client.Key)) continue;
             (isWatched ? watched : others).Add(MakeRow(client, f, isWatched, globallyOn));
@@ -381,7 +440,9 @@ public sealed class Model
         }
         else
         {
-            help = packaged ? $"{name} isn't running. Switch on to open it." : $"{name} isn't running.";
+            help = packaged ? $"{name} isn't running. Switch on to open it."
+                : client.IsCli ? $"{name} isn't running. Start it from your terminal{(client.Key == "cli:t3" ? "" : " or T3 Code")}."
+                : $"{name} isn't running.";
         }
         // Packaged services let any user stop them; others need admin.
         cells[Pane.Running] = new Cell(running, false, running || packaged, runningServices.Any(s => !s.Packaged), false, help);
@@ -474,17 +535,24 @@ public sealed class Model
         var blocked = f.Blocks.Count > 0 || (programs.Count > 0 && covered == programs.Count);
         var stale = blocked && (covered < programs.Count || activeInbound.Count > 0);
         var networkOn = activeInbound.Count > 0 || !blocked;
+        var networkUntil = blocked ? null : AllowedUntil(client, Pane.Network);
+        var localProfileMinutes = Settings.Profile(client.Key).LocalNetworkMinutes;
         if (stale)
             help = $"Revoke's local network block does not cover every program or inbound rule for {name} yet. Revoke will retry while its current admin helper runs. Switch off to retry now.";
+        else if (programs.Count == 0 && !blocked && client.IsCli)
+            help = $"Windows Firewall filters by executable path, so it can't block {name} while it runs inside a shared runtime without blocking every script that uses it.";
         else if (blocked && activeInbound.Count == 0)
-            help = $"Revoke keeps {name} off your local network. Switch on to stop blocking it.";
+            help = Helper.IsRunning && localProfileMinutes is { } localMins
+                ? $"Revoke keeps {name} off your local network. Switch on for {Settings.Describe(localMins)} or choose Allow temporarily for another timer."
+                : Helper.IsRunning
+                    ? $"Revoke keeps {name} off your local network. Switch on to stop blocking it, or choose Allow temporarily for a timer."
+                    : $"Revoke keeps {name} off your local network. Switch on to stop blocking it.";
         else if (activeInbound.Count > 0)
             help = $"Devices on your network can connect to {name} ({activeInbound.Count} firewall rule{(activeInbound.Count == 1 ? "" : "s")}). Switch off to close those and keep it off your local network.";
         else
             help = $"{name} can reach devices on your local network. Switch off to block it.";
-        var networkUntil = blocked ? null : AllowedUntil(client, Pane.Network);
         if (networkUntil is { } networkEnd)
-            help = $"{name} has the local network until {networkEnd:t}, because you said yes when it asked. Then Revoke blocks it again. Switch off to end it now.";
+            help = $"{name} has the local network until {networkEnd:t}, {Settings.Describe(Allowances.MinutesLeft(networkEnd, DateTimeOffset.Now))} from now. Then Revoke blocks it again. Change the time or choose Keep on above, or switch off to end it now.";
         cells[Pane.Network] = new Cell(networkOn || stale, false, programs.Count > 0 || blocked, true, stale, help, Until: networkUntil);
 
         // Internet: when off, keeps the app to its model's hosts and any added in Settings.
@@ -496,19 +564,34 @@ public sealed class Model
             ? $"block {name}'s public TCP and UDP connections except DNS"
             : $"limit {name}'s public TCP and UDP connections to the IP addresses resolved for {List(hosts)}, except DNS";
         var hostHint = hosts.Count == 0 ? " Add hosts in Settings if it needs any." : "";
-        help = internetBlocked
-            ? $"Revoke is set to {limit}.{hostHint} Switch on to give it the whole internet again."
-                + (internetStale ? $" The limit does not cover every program {name} runs yet. Revoke will retry while its current admin helper runs. Switch off to retry now." : "")
-            : $"{name} can reach anywhere on the internet. Switch off to {limit}.{hostHint} Your local network has its own switch.";
+        var internetProfileMinutes = Settings.Profile(client.Key).InternetMinutes;
+        if (programs.Count == 0 && !internetBlocked && client.IsCli)
+        {
+            help = $"Windows Firewall filters by executable path, so it can't limit {name} while it runs inside a shared runtime without limiting every script that uses it.";
+        }
+        else if (internetBlocked)
+        {
+            var onAction = Helper.IsRunning && internetProfileMinutes is { } netMins
+                ? $" Switch on for {Settings.Describe(netMins)} or choose Allow temporarily for another timer."
+                : Helper.IsRunning
+                    ? " Switch on to give it the whole internet again, or choose Allow temporarily for a timer."
+                    : " Switch on to give it the whole internet again.";
+            help = $"Revoke is set to {limit}.{hostHint}{onAction}"
+                + (internetStale ? $" The limit does not cover every program {name} runs yet. Revoke will retry while its current admin helper runs. Switch off to retry now." : "");
+        }
+        else
+        {
+            help = $"{name} can reach anywhere on the internet. Switch off to {limit}.{hostHint} Your local network has its own switch.";
+        }
         var internetUntil = internetBlocked ? null : AllowedUntil(client, Pane.Internet);
         if (internetUntil is { } internetEnd)
-            help = $"{name} has the whole internet until {internetEnd:t}, because you said yes when it asked. Then Revoke will {limit}. Switch off to end it now.";
+            help = $"{name} has the whole internet until {internetEnd:t}, {Settings.Describe(Allowances.MinutesLeft(internetEnd, DateTimeOffset.Now))} from now. Then Revoke will {limit}. Change the time or choose Keep on above, or switch off to end it now.";
         cells[Pane.Internet] = new Cell(!internetBlocked || internetStale, false, programs.Count > 0 || internetBlocked, true, internetStale, help, Until: internetUntil);
 
         var helpers = f.Helpers.Select(h => facts.GetValueOrDefault(h)?.Name ?? FallbackName(h)).Distinct().ToList();
         return new Row(client, name, f.Publisher ?? "", f.Package?.Logo, watched, cells,
             f.Procs.Count + f.Helpers.Sum(h => facts.GetValueOrDefault(h)?.Procs.Count ?? 0),
-            f.Procs.Any(p => windows.Contains(p.Pid)), f.Services.Select(s => s.Name).ToList(), helpers, DeadlineOf(f), f.Services.Count(s => s.Running),
+            f.Procs.Any(p => windows.Contains(p.Pid)), f.Services.Select(s => s.Name).ToList(), helpers, DeadlineOf(client, f), f.Services.Count(s => s.Running),
             RoleOf(client));
     }
 
@@ -538,11 +621,12 @@ public sealed class Model
     internal static List<string> ProgramsOf(Client client, IEnumerable<string> packagePrograms, IEnumerable<Client> helpers)
     {
         // Package identity comes from Windows, and a full-trust package can run a program
-        // outside its WindowsApps folder. Keep those paths alongside declared executables.
-        var programs = (client.Kind == ClientKind.Package ? packagePrograms : Client.Expand(client.Id))
+        // outside its WindowsApps folder. Known CLIs gather their dedicated executables.
+        var programs = (client.Kind is ClientKind.Package or ClientKind.Cli ? packagePrograms : Client.Expand(client.Id))
             .Concat(helpers.SelectMany(h => Client.Expand(h.Id)));
         return programs
             .Where(Firewall.IsExecutable)
+            .Where(path => !AgentCli.IsSharedInterpreter(path))
             .Where(File.Exists)
             .Select(Firewall.LongProgramPath)
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -570,14 +654,12 @@ public sealed class Model
         return ops;
     }
 
-    DateTimeOffset? DeadlineOf(Facts f)
+    DateTimeOffset? DeadlineOf(Client client, Facts f)
     {
-        if (!Settings.RevokeAfterLimit) return null;
+        if (Settings.TimeLimit(client, f.Publisher ?? "") is not { } limit) return null;
         var starts = f.Procs.Where(p => p.Started != 0).Select(p => p.Started).ToList();
         if (starts.Count == 0) return null;
-        var started = Processes.Time(starts.Min());
-        if (Settings.LimitStart > started) started = Settings.LimitStart;
-        return started.AddMinutes(Settings.LimitMinutes);
+        return limit.Deadline(Processes.Time(starts.Min()));
     }
 
     public Row? RowFor(Client client) => Snapshot.AllRows.FirstOrDefault(r => r.Client == client);
@@ -586,21 +668,34 @@ public sealed class Model
 
     public Activity Note(string text, bool isError = false) => LastActivity = Activity.Now(text, isError);
 
-    /// <summary>Apps the settings window can offer to watch: watched ones, apps with windows
-    /// open, and packaged apps with anything in the lists.</summary>
+    /// <summary>Apps the settings window can offer to watch: watched ones, profiled ones,
+    /// apps with active rules or allowances, apps with windows open, and packaged apps with
+    /// anything in the lists.</summary>
     public List<KnownApp> KnownApps() => facts
         .Where(kv =>
         {
             var (client, f) = (kv.Key, kv.Value);
             return Settings.IsWatched(client, f.Publisher ?? "") || Settings.Removed.Contains(client.Key)
+                || Settings.HasCustomProfile(client.Key)
+                || f.InstalledCli || f.Blocks.Count > 0 || f.InternetBlocks.Count > 0 || HasAllowance(client)
                 || f.Procs.Any(p => windows.Contains(p.Pid))
                 || (f.Package is not null && (f.Consent.Count > 0 || f.Startup.Count > 0 || f.Inbound.Count > 0));
         })
         .Select(kv => new KnownApp(kv.Key, kv.Value.Name ?? FallbackName(kv.Key), kv.Value.Publisher ?? "",
-            Settings.IsWatched(kv.Key, kv.Value.Publisher ?? ""), kv.Value.Package?.Logo, RoleOf(kv.Key)))
+            Settings.IsWatched(kv.Key, kv.Value.Publisher ?? ""), kv.Value.Package?.Logo, RoleOf(kv.Key),
+            Settings.HasCustomProfile(kv.Key.Key)))
         .OrderByDescending(a => a.Watched)
         .ThenBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase)
         .ToList();
+
+    public KnownApp? KnownAppFor(Client client)
+    {
+        var canonical = CanonicalClient(client);
+        if (!facts.TryGetValue(canonical, out var f)) return null;
+        return new KnownApp(canonical, f.Name ?? FallbackName(canonical), f.Publisher ?? "",
+            Settings.IsWatched(canonical, f.Publisher ?? ""), f.Package?.Logo, RoleOf(canonical),
+            Settings.HasCustomProfile(canonical.Key));
+    }
 
     /// <summary>Apps hidden from the panel's list of other apps.</summary>
     public List<KnownApp> HiddenApps() => Settings.Hidden
@@ -635,6 +730,12 @@ public sealed class Model
     public Activity Set(Client client, Pane pane, bool on)
     {
         if (!on) return Revoke([client], [pane], null, allowAdmin: true);
+        if (pane is Pane.Network or Pane.Internet && Helper.IsRunning
+            && Settings.Profile(client.Key).NetworkMinutes(pane) is { } minutes
+            && IsHeldBack(client, pane))
+        {
+            return SetTimer(client, pane, new NetworkDuration.Timed(minutes));
+        }
         string text;
         var isError = false;
         try
@@ -702,17 +803,20 @@ public sealed class Model
                 // from the helper's history. Don't send those stale IDs again.
                 var existingRules = (Firewall.Read() ?? throw new InvalidOperationException("Couldn't read firewall rules."))
                     .Select(r => r.Id).ToHashSet();
-                var restore = new List<ElevatedOp> { new ElevatedOp.RemoveBlocks(client.Key) };
-                restore.AddRange((Settings.DisabledRules.GetValueOrDefault(client.Key) ?? [])
-                    .Where(existingRules.Contains).Select(id => new ElevatedOp.SetRuleEnabled(id, true)));
+                var blockKeys = BlockKeys(client, f);
+                var restore = blockKeys.Select(key => (ElevatedOp)new ElevatedOp.RemoveBlocks(key)).ToList();
+                var disabledIds = blockKeys.SelectMany(key => Settings.DisabledRules.GetValueOrDefault(key) ?? [])
+                    .Distinct(StringComparer.OrdinalIgnoreCase);
+                restore.AddRange(disabledIds.Where(existingRules.Contains).Select(id => new ElevatedOp.SetRuleEnabled(id, true)));
                 if (Elevated.Run(restore) is { } failed) throw new InvalidOperationException(failed);
                 Settings.NetworkAllowances.Remove(client.Key);
-                Settings.DisabledRules.Remove(client.Key);
+                foreach (var key in blockKeys) Settings.DisabledRules.Remove(key);
                 Settings.Save();
                 return $"Stopped blocking the local network for {name}";
 
             case Pane.Internet:
-                if (Elevated.Run([new ElevatedOp.RemoveInternetBlocks(client.Key)]) is { } internetFailed)
+                var internetKeys = InternetBlockKeys(client, f);
+                if (Elevated.Run(internetKeys.Select(key => (ElevatedOp)new ElevatedOp.RemoveInternetBlocks(key)).ToList()) is { } internetFailed)
                     throw new InvalidOperationException(internetFailed);
                 if (Settings.InternetAllowances.Remove(client.Key)) Settings.Save();
                 return $"Stopped limiting the internet for {name}";
@@ -735,8 +839,16 @@ public sealed class Model
         AllowancesFor(pane).TryGetValue(client.Key, out var end) && end > DateTimeOffset.Now ? end : null;
 
     /// <summary>Whether Revoke's rules hold this access back, for a row or a helper in one.</summary>
-    bool IsHeldBack(Client client, Pane pane) => facts.GetValueOrDefault(client) is { } f
+    public bool IsHeldBack(Client client, Pane pane) => facts.GetValueOrDefault(client) is { } f
         && (pane == Pane.Network ? f.Blocks : f.InternetBlocks).Any(r => r is { Active: true, Allow: false, Inbound: false });
+
+    public List<Client> HeldClients(IReadOnlyList<Client> clients, Pane pane) =>
+        pane switch
+        {
+            Pane.Network => clients.Where(IsLocalNetworkBlocked).Distinct().ToList(),
+            Pane.Internet => clients.Where(IsInternetLimited).Distinct().ToList(),
+            _ => [],
+        };
 
     /// <summary>Forgets access given for a while once Revoke's rules are back. Until they are,
     /// it stays, so its deadline is still kept if a change failed.</summary>
@@ -790,80 +902,139 @@ public sealed class Model
     }
 
     /// <summary>Whether the app's local network access is currently blocked by Revoke.</summary>
-    public bool IsLocalNetworkBlocked(Client client) => RowFor(client)?.IsOn(Pane.Network) == false;
-
-    /// <summary>
-    /// Lifts Revoke's local network block for <paramref name="clients"/> for
-    /// <paramref name="minutes"/> minutes, then blocks them again automatically when the helper is running.
-    /// </summary>
-    public Activity AllowLocalNetworkTemporarily(IReadOnlyList<Client> clients, int minutes, string displayName)
-    {
-        Refresh(force: true);
-        var blocked = clients.Where(IsLocalNetworkBlocked).ToList();
-        var existingRules = (Firewall.Read() ?? []).Select(r => r.Id).ToHashSet();
-        var ops = new List<ElevatedOp>();
-        foreach (var client in blocked)
-        {
-            ops.Add(new ElevatedOp.RemoveBlocks(client.Key));
-            ops.AddRange((Settings.DisabledRules.GetValueOrDefault(client.Key) ?? [])
-                .Where(existingRules.Contains).Select(id => new ElevatedOp.SetRuleEnabled(id, true)));
-        }
-
-        if (ops.Count > 0 && Elevated.Run(ops) is { } error)
-        {
-            return LastActivity = Activity.Now($"Couldn't allow local network for {displayName}: {error}", isError: true);
-        }
-
-        var canReblock = Helper.IsRunning;
-        var deadline = DateTimeOffset.Now.AddMinutes(minutes);
-        foreach (var client in blocked)
-        {
-            Settings.DisabledRules.Remove(client.Key);
-            if (canReblock) Settings.NetworkAllowances[client.Key] = deadline;
-            allowanceRetry.Remove((client, Pane.Network));
-        }
-        try { Settings.Save(); } catch (IOException) { }
-        Refresh(force: true);
-        return LastActivity = Activity.Now(canReblock
-            ? $"Allowed local network for {displayName} for {Settings.Describe(minutes)}"
-            : $"Allowed local network for {displayName}");
-    }
+    public bool IsLocalNetworkBlocked(Client client) => RowFor(client)?.IsOn(Pane.Network) == false || IsHeldBack(client, Pane.Network);
 
     /// <summary>Whether the app's internet access is currently limited by Revoke.</summary>
     public bool IsInternetLimited(Client client) =>
         facts.GetValueOrDefault(client)?.InternetBlocks.Any(r => r.Active && !r.Allow && !r.Inbound) == true;
 
+    /// <summary>Starts, changes, or clears a network timer. Passing <paramref name="replacing"/>
+    /// updates an active timer in place without re-blocking, after verifying the deadline still
+    /// matches what the panel showed.</summary>
+    public Activity SetTimer(Client client, Pane pane, NetworkDuration duration, DateTimeOffset? replacing = null)
+    {
+        if (pane is not (Pane.Network or Pane.Internet))
+            return LastActivity = Activity.Now("Timers apply only to local network and internet access.", isError: true);
+
+        Refresh(force: true);
+        var name = DisplayName(client);
+        if (replacing is { } expected)
+        {
+            var now = DateTimeOffset.Now;
+            var allowances = AllowancesFor(pane);
+            DateTimeOffset? current = allowances.TryGetValue(client.Key, out var cur) ? cur : null;
+            if (!Allowances.Matches(current, expected, now) || IsHeldBack(client, pane))
+                return LastActivity = Activity.Now($"Couldn't confirm the timer for {name}. Check the switch again.", isError: true);
+
+            if (duration is NetworkDuration.Timed timed)
+            {
+                if (!Helper.IsRunning)
+                    return LastActivity = Activity.Now($"Start the admin helper to change the timer for {name}.", isError: true);
+                var clamped = Math.Clamp(timed.Minutes, 1, AccessRequest.MaxMinutes);
+                allowances[client.Key] = now.AddMinutes(clamped);
+                allowanceRetry.Remove((client, pane));
+                try { Settings.Save(); }
+                catch (IOException e) { return LastActivity = Activity.Now($"Couldn't save the timer for {name}: {e.Message}", isError: true); }
+                Refresh(force: true);
+                return LastActivity = Activity.Now($"Updated {Title(pane).ToLowerInvariant()} timer for {name} to {Settings.Describe(clamped)}");
+            }
+
+            allowances.Remove(client.Key);
+            allowanceRetry.Remove((client, pane));
+            try { Settings.Save(); }
+            catch (IOException e) { return LastActivity = Activity.Now($"Couldn't save settings for {name}: {e.Message}", isError: true); }
+            Refresh(force: true);
+            return LastActivity = Activity.Now($"Keeping {Title(pane).ToLowerInvariant()} on for {name} without a timer");
+        }
+
+        if (duration is not NetworkDuration.Timed)
+            return LastActivity = Activity.Now("Nothing to time");
+        if (!Helper.IsRunning)
+            return LastActivity = Activity.Now($"Start the admin helper to set a timer for {name}.", isError: true);
+        if (!IsHeldBack(client, pane))
+            return LastActivity = Activity.Now($"{name} isn't restricted for {Title(pane).ToLowerInvariant()}.");
+
+        return AllowNetwork([client], pane, duration, name);
+    }
+
+    /// <summary>Lifts a local network or internet restriction for <paramref name="clients"/>,
+    /// either for a timed duration (when the helper is running) or without a timer.</summary>
+    public Activity AllowNetwork(IReadOnlyList<Client> clients, Pane pane, NetworkDuration duration, string displayName)
+    {
+        if (pane is not (Pane.Network or Pane.Internet))
+            return LastActivity = Activity.Now("Invalid network permission.", isError: true);
+
+        Refresh(force: true);
+        var held = HeldClients(clients, pane);
+        var ops = new List<ElevatedOp>();
+        var keysByClient = new Dictionary<Client, List<string>>();
+        if (pane == Pane.Network)
+        {
+            var existingRules = (Firewall.Read() ?? []).Select(r => r.Id).ToHashSet();
+            foreach (var client in held)
+            {
+                var keys = facts.TryGetValue(client, out var f) ? BlockKeys(client, f) : [client.Key];
+                keysByClient[client] = keys;
+                foreach (var key in keys) ops.Add(new ElevatedOp.RemoveBlocks(key));
+                var disabledIds = keys.SelectMany(key => Settings.DisabledRules.GetValueOrDefault(key) ?? [])
+                    .Distinct(StringComparer.OrdinalIgnoreCase);
+                ops.AddRange(disabledIds.Where(existingRules.Contains).Select(id => new ElevatedOp.SetRuleEnabled(id, true)));
+            }
+        }
+        else
+        {
+            foreach (var client in held)
+            {
+                var keys = facts.TryGetValue(client, out var f) ? InternetBlockKeys(client, f) : [client.Key];
+                keysByClient[client] = keys;
+                foreach (var key in keys) ops.Add(new ElevatedOp.RemoveInternetBlocks(key));
+            }
+        }
+
+        if (ops.Count > 0 && Elevated.Run(ops) is { } error)
+        {
+            var what = pane == Pane.Network ? "local network" : "internet";
+            return LastActivity = Activity.Now($"Couldn't allow {what} for {displayName}: {error}", isError: true);
+        }
+
+        var canReblock = Helper.IsRunning;
+        var timedMinutes = duration is NetworkDuration.Timed t ? Math.Clamp(t.Minutes, 1, AccessRequest.MaxMinutes) : (int?)null;
+        var deadline = timedMinutes is { } mins ? DateTimeOffset.Now.AddMinutes(mins) : (DateTimeOffset?)null;
+        var allowances = AllowancesFor(pane);
+        foreach (var client in held)
+        {
+            if (pane == Pane.Network)
+            {
+                foreach (var key in keysByClient[client]) Settings.DisabledRules.Remove(key);
+            }
+            if (deadline is { } end && canReblock) allowances[client.Key] = end;
+            else allowances.Remove(client.Key);
+            allowanceRetry.Remove((client, pane));
+        }
+        try { Settings.Save(); } catch (IOException) { }
+        Refresh(force: true);
+
+        var label = pane == Pane.Network ? "local network" : "internet";
+        return LastActivity = Activity.Now(timedMinutes is { } m && canReblock
+            ? $"Allowed {label} for {displayName} for {Settings.Describe(m)}"
+            : duration is NetworkDuration.Ongoing
+                ? $"Allowed {label} for {displayName} without a timer"
+                : $"Allowed {label} for {displayName}");
+    }
+
+    /// <summary>
+    /// Lifts Revoke's local network block for <paramref name="clients"/> for
+    /// <paramref name="minutes"/> minutes, then blocks them again automatically when the helper is running.
+    /// </summary>
+    public Activity AllowLocalNetworkTemporarily(IReadOnlyList<Client> clients, int minutes, string displayName) =>
+        AllowNetwork(clients, Pane.Network, new NetworkDuration.Timed(minutes), displayName);
+
     /// <summary>
     /// Lifts Revoke's internet limit for <paramref name="clients"/> for
     /// <paramref name="minutes"/> minutes, then limits them again automatically when the helper is running.
     /// </summary>
-    public Activity AllowInternetTemporarily(IReadOnlyList<Client> clients, int minutes, string displayName)
-    {
-        Refresh(force: true);
-        var limited = clients.Where(IsInternetLimited).ToList();
-        var ops = limited.Select(client => (ElevatedOp)new ElevatedOp.RemoveInternetBlocks(client.Key)).ToList();
-
-        if (ops.Count > 0 && Elevated.Run(ops) is { } error)
-        {
-            return LastActivity = Activity.Now($"Couldn't allow internet for {displayName}: {error}", isError: true);
-        }
-
-        var canReblock = Helper.IsRunning;
-        var deadline = DateTimeOffset.Now.AddMinutes(minutes);
-        if (canReblock)
-        {
-            foreach (var client in limited)
-            {
-                Settings.InternetAllowances[client.Key] = deadline;
-                allowanceRetry.Remove((client, Pane.Internet));
-            }
-            try { Settings.Save(); } catch (IOException) { }
-        }
-        Refresh(force: true);
-        return LastActivity = Activity.Now(canReblock
-            ? $"Allowed internet for {displayName} for {Settings.Describe(minutes)}"
-            : $"Allowed internet for {displayName}");
-    }
+    public Activity AllowInternetTemporarily(IReadOnlyList<Client> clients, int minutes, string displayName) =>
+        AllowNetwork(clients, Pane.Internet, new NetworkDuration.Timed(minutes), displayName);
 
     /// <summary>Opens Windows Settings to let the person grant a privacy permission.</summary>
     public Activity OpenPrivacySettings(Pane pane, string displayName)
@@ -901,7 +1072,7 @@ public sealed class Model
             // An automatic revocation of an app's access, rather than one switch or a deadline.
             List<Pane> also = allowAdmin || panes.Count < 2 ? [] : AlsoRevoked(
                 AllowancesFor(Pane.Network).ContainsKey(client.Key), AllowancesFor(Pane.Internet).ContainsKey(client.Key),
-                Settings.RevokeLimitsInternet && ProgramsOf(client, f).Count > 0, IsInternetLimited(client));
+                Settings.LimitsInternetOnRevoke(client.Key) && ProgramsOf(client, f).Count > 0, IsInternetLimited(client));
             taken = taken.Union(also).ToList();
             foreach (var pane in panes.Union(also))
             {
@@ -962,15 +1133,15 @@ public sealed class Model
                     case Pane.Network:
                         var active = f.Inbound.Where(r => r.Active).Select(r => r.Id).ToList();
                         ops.AddRange(active.Select(id => new ElevatedOp.SetRuleEnabled(id, false)));
-                        // Rebuilt whole, so an update's new programs are covered.
-                        ops.Add(new ElevatedOp.RemoveBlocks(client.Key));
+                        // Rebuilt whole, so an update's new programs and any legacy keys are covered.
+                        foreach (var key in BlockKeys(client, f)) ops.Add(new ElevatedOp.RemoveBlocks(key));
                         ops.AddRange(ProgramsOf(client, f).Select(p => new ElevatedOp.BlockLocalNetwork(client.Key, name, p)));
                         if (active.Count > 0) disabled.Add((client, active));
                         break;
 
                     case Pane.Internet:
                         string[] allowedHosts = [.. InternetHosts.ForClient(client, f.Publisher ?? "", Settings.ExtraInternetHosts)];
-                        ops.Add(new ElevatedOp.RemoveInternetBlocks(client.Key));
+                        foreach (var key in InternetBlockKeys(client, f)) ops.Add(new ElevatedOp.RemoveInternetBlocks(key));
                         ops.AddRange(ProgramsOf(client, f).Select(p => new ElevatedOp.BlockInternet(client.Key, name, p, allowedHosts)));
                         break;
 
@@ -1142,7 +1313,7 @@ public sealed class Model
             var below = Processes.Descendants(procs, roots);
             var watch = watches.TryGetValue(row.Client, out var w) ? w : watches[row.Client] = new Watch();
 
-            if (Settings.RevokeOnClose && watch.Closed(own.Count > 0, row.HasWindow))
+            if (Settings.ShouldRevoke(row.Client, row.Publisher, RevocationTrigger.CloseTrigger) && watch.Closed(own.Count > 0, row.HasWindow))
             {
                 if (own.Count == 0)
                 {
@@ -1190,25 +1361,25 @@ public sealed class Model
             if (reason == "its time limit ran out" && RowFor(client)?.Deadline is { } d && d <= now)
                 limitRetry[client] = now.AddMinutes(5);
         }
-        if (Settings.RevokeOnQuit)
-        {
-            foreach (var row in quit) activity = AppQuit(row) ?? activity;
-        }
+        foreach (var row in quit) activity = AppQuit(row) ?? activity;
         return activity;
     }
 
     /// <summary>
-    /// Quitting a watched app revokes every watched app from its developer, once none of
+    /// Quitting a watched app revokes opted-in watched apps from its developer once none of
     /// them has a window open, as Revoke for macOS does. Quitting ChatGPT also covers Codex
     /// Computer Use, which runs without a window.
     /// </summary>
     Activity? AppQuit(Row row)
     {
-        var vendor = Client.VendorKey(row.Publisher);
+        var vendor = Settings.VendorOf(row.Client, row.Publisher);
         List<Row> team = vendor.Length == 0 ? [row]
-            : Snapshot.Watched.Where(r => Client.VendorKey(r.Publisher) == vendor).ToList();
+            : Snapshot.Watched.Where(r => Settings.VendorOf(r.Client, r.Publisher) == vendor).ToList();
         if (team.Any(r => r.HasWindow)) return null;
-        return Revoke(team.Select(r => r.Client).ToList(), OnQuit, $"{row.Name} quit", allowAdmin: false);
+        var trigger = new RevocationTrigger.Quit(vendor, row.Client);
+        var targets = team.Where(r => Settings.ShouldRevoke(r.Client, r.Publisher, trigger))
+            .Select(r => r.Client).ToList();
+        return targets.Count == 0 ? null : Revoke(targets, OnQuit, $"{row.Name} quit", allowAdmin: false);
     }
 
     /// <summary>
@@ -1494,8 +1665,13 @@ public sealed class Model
             .ToList();
 
     /// <summary>The session locked or the PC is going to sleep.</summary>
-    public Activity? Locked(string reason) =>
-        Settings.RevokeOnLock ? Revoke(Snapshot.Watched.Select(r => r.Client).ToList(), Automatic, reason, allowAdmin: false) : null;
+    public Activity? Locked(string reason)
+    {
+        var targets = Snapshot.Watched
+            .Where(r => Settings.ShouldRevoke(r.Client, r.Publisher, RevocationTrigger.LockTrigger))
+            .Select(r => r.Client).ToList();
+        return targets.Count == 0 ? null : Revoke(targets, Automatic, reason, allowAdmin: false);
+    }
 
     // Helpers
 
@@ -1524,18 +1700,24 @@ public sealed class Model
 
     static void Open(string target) => Process.Start(new ProcessStartInfo("explorer.exe", target) { UseShellExecute = false });
 
-    static string FallbackName(Client client) => client.Kind == ClientKind.Package
-        ? client.Id.Split('_')[0]
-        : Path.GetFileNameWithoutExtension(client.Id.Split('\\')[^1]);
+    static string FallbackName(Client client) => client.Kind switch
+    {
+        ClientKind.Package => client.Id.Split('_')[0],
+        ClientKind.Cli => AgentCli.ById.TryGetValue(client.Key, out var cli) ? cli.Name : client.Id,
+        _ => Path.GetFileNameWithoutExtension(client.Id.Split('\\')[^1]),
+    };
 
     /// <summary>Clearer names for programs whose own names are confusing in a list.</summary>
     internal static string? KnownName(string path)
     {
         var pattern = Client.Pattern(path);
         if (pattern.EndsWith(@"\claude\claude-code\*\claude.exe") || pattern.EndsWith(@"\.local\bin\claude.exe")
-            || (pattern.Contains(@"\winget\packages\anthropic.claudecode_") && pattern.EndsWith(@"\claude.exe"))) return "Claude Code";
-        if (pattern.EndsWith(@"\openai\codex\bin\*\codex.exe")) return "Codex CLI";
+            || (pattern.Contains(@"\winget\packages\anthropic.claudecode_") && pattern.EndsWith(@"\claude.exe"))
+            || (pattern.Contains(@"\claude-data\claude_") && pattern.Contains(@"\claude-code\") && pattern.EndsWith(@"\claude.exe"))) return "Claude Code";
+        if (pattern.EndsWith(@"\openai\codex\bin\*\codex.exe") || pattern.EndsWith(@"\openai\codex\bin\codex.exe")) return "Codex CLI";
         if (pattern.EndsWith(@"\codex-computer-use-swift.exe")) return "Codex Computer Use";
+        if (pattern.EndsWith(@"\t3 code (dev).exe")) return "T3 Code (Dev)";
+        if (pattern.EndsWith(@"\t3 code (beta).exe") || pattern.EndsWith(@"\t3 code.exe")) return "T3 Code";
         return null;
     }
 
@@ -1543,12 +1725,17 @@ public sealed class Model
     /// as Revoke for macOS shows.</summary>
     internal static string? RoleOf(Client client)
     {
+        if (client.IsCli) return AgentCli.ById.TryGetValue(client.Key, out var cli) ? cli.Role : null;
         // OpenAI renamed the Codex app ChatGPT, keeping Codex's package name.
         if (client.Family?.StartsWith("OpenAI.Codex_", StringComparison.OrdinalIgnoreCase) == true) return "Includes Codex";
         if (client.Kind != ClientKind.Exe) return null;
         // The Claude Code that Claude's Code tab runs, which Claude keeps in its own folder.
         if (client.Id.EndsWith(@"\claude\claude-code\*\claude.exe")) return "Runs Claude's Code tab";
+        if (client.Id.Contains(@"\claude-data\claude_") && client.Id.Contains(@"\claude-code\") && client.Id.EndsWith(@"\claude.exe")) return "Runs Claude's Code tab";
         if (client.Id.EndsWith(@"\codex-computer-use-swift.exe")) return "ChatGPT's computer use agent";
+        if (client.Id.Contains(@"\t3code-dev\") || client.Id.EndsWith(@"\t3 code (dev).exe")) return "Runs coding agents";
+        if (client.Id.Contains(@"\cursor\") && client.Id.EndsWith(@"\cursor.exe")) return "Includes Cursor's agent";
+        if ((client.Id.Contains(@"\opencode\") || client.Id.Contains(@"\opencode desktop\")) && client.Id.EndsWith(@"\opencode.exe")) return "OpenCode's coding agent";
         return null;
     }
 

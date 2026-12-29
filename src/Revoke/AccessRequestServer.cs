@@ -136,8 +136,10 @@ sealed partial class AccessRequestServer : IDisposable
         if (matched.Count > 0) return (matched, false);
         if (request.ClaimedApp is { } claimed)
         {
+            var aliasCli = AgentCli.Find(claimed);
             var match = controller.View.Snapshot.AllRows.FirstOrDefault(r =>
                 r.Client.Key.Equals(claimed, StringComparison.OrdinalIgnoreCase)
+                || (aliasCli is not null && r.Client.Key.Equals(aliasCli.Id, StringComparison.OrdinalIgnoreCase))
                 || r.Name.Equals(claimed, StringComparison.OrdinalIgnoreCase));
             if (match is not null) return ([match.Client], true);
         }
@@ -194,74 +196,87 @@ sealed partial class AccessRequestServer : IDisposable
         if (declined.TryGetValue(key, out var last) && DateTimeOffset.UtcNow - last < QuietAfterNo)
             return "ignored";
 
-        if (request.Pane == Pane.Network)
-        {
-            var blocked = await controller.RefreshAndCheckLocalNetworkBlockedAsync([primary], primary);
-            if (!blocked)
-            {
-                await controller.NoteAsync($"{primaryName} asked for local network, which isn't blocked");
-                return "ignored";
-            }
-        }
-        else if (request.Pane == Pane.Internet)
-        {
-            var limited = await controller.RefreshAndCheckInternetLimitedAsync([primary], primary);
-            if (!limited)
-            {
-                await controller.NoteAsync($"{primaryName} asked for the whole internet, which Revoke isn't limiting");
-                return "ignored";
-            }
-        }
-
         var who = isClaimed
             ? $"{primaryName} (from the link — Revoke couldn't check who sent it)"
             : primaryName;
-        var duration = Settings.Describe(request.Minutes);
-        var header = request.Pane switch
-        {
-            Pane.Network => Helper.IsRunning
-                ? $"{who} wants local network for {duration}"
-                : $"{who} wants local network",
-            Pane.Internet => Helper.IsRunning
-                ? $"{who} wants the whole internet for {duration}"
-                : $"{who} wants the whole internet",
-            _ => $"{who} wants {what}",
-        };
-        var body = request.Pane switch
-        {
-            Pane.Network => Helper.IsRunning
-                ? $"Revoke will stop blocking the local network for {primaryName} for {duration}, then block it again."
-                : $"Revoke will stop blocking the local network for {primaryName}.",
-            Pane.Internet => Helper.IsRunning
-                ? $"Revoke will stop limiting the internet for {primaryName} for {duration}, then keep it to its model's hosts again."
-                : $"Revoke will stop limiting the internet for {primaryName}.",
-            _ => $"Yes opens Windows Settings so you can allow {what} for {primaryName}.",
-        };
+        var helperRunning = Helper.IsRunning;
 
-        if (isClaimed)
-            body += $" The link named {primaryName}, but Revoke could not verify which app sent it.";
+        if (request.NetworkPane is { } networkPane)
+        {
+            var held = await controller.RefreshAndGetHeldAsync(apps, networkPane);
+            if (held.Count == 0)
+            {
+                await controller.NoteAsync(networkPane == Pane.Network
+                    ? $"{primaryName} asked for local network, which isn't blocked"
+                    : $"{primaryName} asked for the whole internet, which Revoke isn't limiting");
+                return "ignored";
+            }
 
-        var allow = await PromptWindow.AskAccessAsync(header, request.Reason, body);
-        if (!allow)
-        {
-            declined[key] = DateTimeOffset.UtcNow;
-            await controller.NoteAsync($"Turned down {primaryName} asking for {what}");
-            return "no";
-        }
+            var minutes = await controller.RequestMinutesAsync(request.Minutes, held, networkPane);
+            var duration = Settings.Describe(minutes);
+            var offersOngoing = request.OffersOngoingAccess(isClaimed, helperRunning);
+            var targets = new List<string>();
+            foreach (var h in held)
+            {
+                var (_, hName) = await controller.InspectClientAsync(h);
+                targets.Add($"{hName} ({h.Key})");
+            }
 
-        if (request.Pane == Pane.Network)
-        {
-            var result = await controller.AllowLocalNetworkTemporarilyAsync([primary], request.Minutes, primaryName);
-            if (result is null || result.IsError) return "ignored";
-        }
-        else if (request.Pane == Pane.Internet)
-        {
-            var result = await controller.AllowInternetTemporarilyAsync([primary], request.Minutes, primaryName);
-            if (result is null || result.IsError) return "ignored";
+            var header = helperRunning
+                ? $"{who} is asking for {what} for {Settings.Describe(request.Minutes)}."
+                : $"{who} is asking for {what}.";
+            var after = networkPane == Pane.Internet ? "restores the internet limit" : "blocks local connections again";
+            var body = $"This applies to {Model.List(targets)}.";
+            if (helperRunning)
+            {
+                body += $" With a timer, Revoke {after} after {duration}.";
+                if (minutes < request.Minutes)
+                    body += $" An app profile shortens the timer to {duration}.";
+                if (offersOngoing)
+                    body += " Keep on removes the timer. Automatic stop settings still apply.";
+            }
+            else
+            {
+                body += " Without the admin helper running, this grant has no automatic end.";
+            }
+            body += " The reason above comes from the requester.";
+            if (isClaimed)
+                body += $" Revoke couldn't tell which app sent this, so {primaryName} is only what the request says.";
+
+            var question = networkPane == Pane.Internet ? "Allow the whole internet?" : "Allow local network?";
+            var allowLabel = offersOngoing ? $"Allow for {duration}" : "Yes";
+            var choice = await PromptWindow.AskAccessAsync(header, request.Reason, body, question, allowLabel, offersOngoing);
+            if (choice == AccessPromptChoice.No)
+            {
+                declined[key] = DateTimeOffset.UtcNow;
+                await controller.NoteAsync($"Turned down {primaryName} asking for {what}");
+                return "no";
+            }
+
+            var grant = choice == AccessPromptChoice.KeepOn
+                ? NetworkDuration.OngoingDuration
+                : new NetworkDuration.Timed(minutes);
+            var result = await controller.AllowNetworkAsync(held, networkPane, grant, primaryName);
+            return result is null || result.IsError ? "ignored" : "yes";
         }
         else
+        {
+            var header = $"{who} is asking for {what}.";
+            var body = $"Only you can grant {what} access in Windows Settings. Revoke won't set a timer for this request. The reason above comes from the requester.";
+            if (isClaimed)
+                body += $" Revoke couldn't tell which app sent this, so {primaryName} is only what the request says.";
+
+            var choice = await PromptWindow.AskAccessAsync(header, request.Reason, body, "Open Windows Settings?", "Open Settings", offerKeepOn: false);
+            if (choice == AccessPromptChoice.No)
+            {
+                declined[key] = DateTimeOffset.UtcNow;
+                await controller.NoteAsync($"Turned down {primaryName} asking for {what}");
+                return "no";
+            }
+
             await controller.OpenPrivacySettingsAsync(request.Pane, primaryName);
-        return "yes";
+            return "yes";
+        }
     }
 
     /// <summary>Sends a request from <c>Revoke --request</c> to the running Revoke and waits for its answer.</summary>

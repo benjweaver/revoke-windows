@@ -144,7 +144,7 @@ public partial class App : Application
         showPanel = new EventWaitHandle(false, EventResetMode.AutoReset, InstanceName + ".panel");
         new Thread(() =>
         {
-            while (showSettings.WaitOne()) ui.TryEnqueue(ShowSettings);
+            while (showSettings.WaitOne()) ui.TryEnqueue(() => ShowSettings());
         }) { IsBackground = true, Name = "Revoke single instance" }.Start();
         new Thread(() =>
         {
@@ -181,7 +181,7 @@ public partial class App : Application
         if (controller.FirstRun && !background) ShowSettings();
     }
 
-    public void ShowSettings()
+    public void ShowSettings(Client? profileClient = null)
     {
         if (controller is null) return;
         if (settings is null)
@@ -190,6 +190,7 @@ public partial class App : Application
             settings.Closed += (_, _) => settings = null;
         }
         settings.Activate();
+        if (profileClient is not null) settings.OpenProfile(profileClient);
     }
 
     public void Quit()

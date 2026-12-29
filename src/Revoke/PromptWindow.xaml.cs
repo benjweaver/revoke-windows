@@ -9,16 +9,19 @@ using Windows.System;
 
 namespace Revoke;
 
+public enum AccessPromptChoice { No, Allow, KeepOn }
+
 /// <summary>
 /// A topmost confirmation window for link prompts and access requests. No is always the
 /// default, and long links open at line 1 in a scrollable monospaced box.
 /// </summary>
 public sealed partial class PromptWindow : Window
 {
-    readonly TaskCompletionSource<bool> result = new();
+    readonly TaskCompletionSource<AccessPromptChoice> result = new();
     bool answered;
 
-    PromptWindow(string header, string? detail, string detailName, bool monospaceDetail, string body, string? question)
+    PromptWindow(string header, string? detail, string detailName, bool monospaceDetail, string body, string? question,
+        string allowButtonText = "Yes", bool offerKeepOn = false)
     {
         InitializeComponent();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "icon.ico"));
@@ -45,18 +48,20 @@ public sealed partial class PromptWindow : Window
             QuestionText.Text = question;
             QuestionText.Visibility = Visibility.Visible;
         }
+        YesButton.Content = allowButtonText;
+        KeepOnButton.Visibility = offerKeepOn ? Visibility.Visible : Visibility.Collapsed;
 
         Root.KeyDown += (_, e) =>
         {
             if (e.Key == VirtualKey.Escape)
             {
                 e.Handled = true;
-                Finish(false);
+                Finish(AccessPromptChoice.No);
             }
         };
         Closed += (_, _) =>
         {
-            if (!answered) result.TrySetResult(false);
+            if (!answered) result.TrySetResult(AccessPromptChoice.No);
         };
         // Runs after the first layout, and again if anything in the prompt changes height.
         Root.SizeChanged += (_, e) => FitAndCenter(e.NewSize);
@@ -91,12 +96,13 @@ public sealed partial class PromptWindow : Window
 
         var window = new PromptWindow(header, prompt.Shown.Text, prompt.Handler.IsFile ? "The file's path" : "The link", monospaceDetail: true, warning, $"Open {prompt.AppName}?");
         window.Activate();
-        return window.result.Task;
+        return window.result.Task.ContinueWith(t => t.Result == AccessPromptChoice.Allow, TaskScheduler.Default);
     }
 
-    public static Task<bool> AskAccessAsync(string header, string? reason, string body)
+    public static Task<AccessPromptChoice> AskAccessAsync(string header, string? reason, string body,
+        string? question = null, string allowButtonText = "Yes", bool offerKeepOn = false)
     {
-        var window = new PromptWindow(header, reason, "The reason it gave", monospaceDetail: false, body, null);
+        var window = new PromptWindow(header, reason, "The reason it gave", monospaceDetail: false, body, question, allowButtonText, offerKeepOn);
         window.Activate();
         return window.result.Task;
     }
@@ -115,15 +121,17 @@ public sealed partial class PromptWindow : Window
             area.X + (area.Width - size.Width) / 2, area.Y + (area.Height - size.Height) / 2));
     }
 
-    void No_Click(object sender, RoutedEventArgs e) => Finish(false);
+    void No_Click(object sender, RoutedEventArgs e) => Finish(AccessPromptChoice.No);
 
-    void Yes_Click(object sender, RoutedEventArgs e) => Finish(true);
+    void Yes_Click(object sender, RoutedEventArgs e) => Finish(AccessPromptChoice.Allow);
 
-    void Finish(bool allow)
+    void KeepOn_Click(object sender, RoutedEventArgs e) => Finish(AccessPromptChoice.KeepOn);
+
+    void Finish(AccessPromptChoice choice)
     {
         if (answered) return;
         answered = true;
-        result.TrySetResult(allow);
+        result.TrySetResult(choice);
         Close();
     }
 

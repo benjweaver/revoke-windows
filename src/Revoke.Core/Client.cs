@@ -5,6 +5,9 @@ public enum ClientKind
     /// <summary>A packaged (MSIX) app, by package family name: "Claude_pzs8sxrjxfjjc".</summary>
     Package,
 
+    /// <summary>A known standalone coding-agent CLI, by its "cli:&lt;slug&gt;" key from <see cref="AgentCli"/>.</summary>
+    Cli,
+
     /// <summary>A desktop program, by lowercase path pattern: "c:\users\…\claude-code\*\claude.exe".</summary>
     Exe,
 }
@@ -20,6 +23,14 @@ public sealed record Client(ClientKind Kind, string Id) : IComparable<Client>
 {
     public static Client Package(string family) => new(ClientKind.Package, family);
 
+    public static Client Cli(string id)
+    {
+        var slug = id.StartsWith(AgentCli.Prefix, StringComparison.OrdinalIgnoreCase)
+            ? id[AgentCli.Prefix.Length..]
+            : id;
+        return new(ClientKind.Cli, slug.ToLowerInvariant());
+    }
+
     /// <summary>The client a program at this path belongs to. Programs inside a
     /// package's install folder belong to the package.</summary>
     public static Client FromPath(string path) =>
@@ -28,14 +39,22 @@ public sealed record Client(ClientKind Kind, string Id) : IComparable<Client>
     /// <summary>How settings and the UI refer to the client.</summary>
     public string Key => Prefix + Id;
 
-    string Prefix => Kind == ClientKind.Package ? "pkg:" : "exe:";
+    string Prefix => Kind switch
+    {
+        ClientKind.Package => "pkg:",
+        ClientKind.Cli => AgentCli.Prefix,
+        _ => "exe:",
+    };
 
     public string? Family => Kind == ClientKind.Package ? Id : null;
+
+    public bool IsCli => Kind == ClientKind.Cli;
 
     public bool MatchesPath(string path) => FromPath(path) == this;
 
     public static Client? FromKey(string key) =>
         key.StartsWith("pkg:", StringComparison.Ordinal) ? Package(key[4..])
+        : key.StartsWith(AgentCli.Prefix, StringComparison.Ordinal) ? Cli(key)
         : key.StartsWith("exe:", StringComparison.Ordinal) ? new(ClientKind.Exe, key[4..].ToLowerInvariant())
         : null;
 

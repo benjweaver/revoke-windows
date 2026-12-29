@@ -119,13 +119,27 @@
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*" />
         <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
       </Grid.ColumnDefinitions>
       <StackPanel>
         <TextBlock Text="Revoke" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
         <TextBlock x:Name="Status" Text="Reading…" Style="{StaticResource CaptionTextBlockStyle}"
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
       </StackPanel>
-      <Button x:Name="SettingsButton" Grid.Column="1" VerticalAlignment="Top" Style="{StaticResource SubtleButtonStyle}"
+      <Button x:Name="AllowTemporarilyButton" Grid.Column="1" VerticalAlignment="Top"
+              Visibility="Collapsed"
+              ToolTipService.ToolTip="Choose a restricted app and network permission, then how long to allow it. Automatic stop settings still apply."
+              AutomationProperties.Name="Allow temporarily">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <FontIcon Glyph="&#xE823;" FontSize="12" />
+          <TextBlock Text="Allow temporarily" FontSize="12" />
+          <FontIcon Glyph="&#xE70D;" FontSize="10" />
+        </StackPanel>
+        <Button.Flyout>
+          <MenuFlyout x:Name="AllowTemporarilyMenu" />
+        </Button.Flyout>
+      </Button>
+      <Button x:Name="SettingsButton" Grid.Column="2" VerticalAlignment="Top" Style="{StaticResource SubtleButtonStyle}"
               Click="Settings_Click" ToolTipService.ToolTip="Settings" AutomationProperties.Name="Settings">
         <FontIcon Glyph="&#xE713;" FontSize="16" />
       </Button>
@@ -144,7 +158,7 @@
     <!-- Access given for a while, with when it ends. With nothing on for now, it isn't there. -->
     <StackPanel x:Name="ForNow" Grid.Row="2" Spacing="4" Visibility="Collapsed">
       <TextBlock Text="On for now" Style="{StaticResource SectionTitle}" Margin="8,0" AutomationProperties.HeadingLevel="Level2"
-                 ToolTipService.ToolTip="Access you said yes to when an app asked. Revoke takes each one back by itself when its time is up." />
+                 ToolTipService.ToolTip="Keep on removes one timer. End now takes that access back immediately." />
       <StackPanel x:Name="ForNowList" Spacing="2" />
     </StackPanel>
 

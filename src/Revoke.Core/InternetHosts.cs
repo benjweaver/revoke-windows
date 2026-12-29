@@ -85,15 +85,27 @@ public static class InternetHosts
     /// <paramref name="extraHosts"/>, normalized, distinct, and sorted.</summary>
     public static List<string> ForClient(Client client, string publisher, IEnumerable<string> extraHosts)
     {
-        var vendor = Client.VendorKey(publisher);
-        if (!BuiltIn.TryGetValue(vendor, out var own))
+        string[] own;
+        if (client.IsCli)
         {
-            if (vendor.Equals("cursor", StringComparison.OrdinalIgnoreCase) || IsClientNamed(client, "cursor"))
-                own = BuiltIn["anysphere"];
-            else if (vendor.Equals("google", StringComparison.OrdinalIgnoreCase) || IsClientNamed(client, "antigravity"))
-                own = BuiltIn["antigravity"];
-            else
-                own = [];
+            own = AgentCli.ById.TryGetValue(client.Key, out var cli)
+                && cli.InternetVendor is { } cliVendor
+                && BuiltIn.TryGetValue(cliVendor, out var cliHosts)
+                ? cliHosts
+                : [];
+        }
+        else
+        {
+            var vendor = Client.VendorKey(publisher);
+            if (!BuiltIn.TryGetValue(vendor, out own!))
+            {
+                if (vendor.Equals("cursor", StringComparison.OrdinalIgnoreCase) || IsClientNamed(client, "cursor"))
+                    own = BuiltIn["anysphere"];
+                else if (vendor.Equals("google", StringComparison.OrdinalIgnoreCase) || IsClientNamed(client, "antigravity"))
+                    own = BuiltIn["antigravity"];
+                else
+                    own = [];
+            }
         }
 
         return own

@@ -47,6 +47,71 @@ public class AllowancesTests
         Assert.Empty(Model.AlsoRevoked(false, false, limitsInternet: true, internetLimited: true));
     }
 
+    [Fact]
+    public void AvailableTimersMatchesAndLiftingNetworkBehaveAsExpected()
+    {
+        var cells = new Dictionary<Pane, Cell>
+        {
+            [Pane.Network] = new(false, false, true, true, false, ""),
+            [Pane.Internet] = new(true, false, true, true, false, ""),
+        };
+        var row = new Row(Client.Cli("cli:codex"), "Codex CLI", "", null, true, cells, 0, false, [], [], null);
+        Assert.Equal([Pane.Network], Allowances.AvailableTimers(row, helperRunning: true));
+        Assert.Empty(Allowances.AvailableTimers(row, helperRunning: false));
+
+        var now = DateTimeOffset.Now;
+        var end = now.AddMinutes(10);
+        Assert.True(Allowances.Matches(end, end, now));
+        Assert.False(Allowances.Matches(end.AddMinutes(1), end, now));
+        Assert.False(Allowances.Matches(now.AddMinutes(-1), now.AddMinutes(-1), now));
+        Assert.False(Allowances.Matches(null, end, now));
+
+        var a = Client.Package("A_1");
+        var b = Client.Package("B_2");
+        var (timed, ongoing) = Allowances.LiftingNetwork([a, b], key => key == a.Key ? 15 : null, helperRunning: true);
+        Assert.Equal([(a, 15)], timed);
+        Assert.Equal([b], ongoing);
+        var (timedNoHelper, ongoingNoHelper) = Allowances.LiftingNetwork([a, b], _ => 15, helperRunning: false);
+        Assert.Empty(timedNoHelper);
+        Assert.Equal([a, b], ongoingNoHelper);
+    }
+
+    [Fact]
+    public void SetTimerRejectsStaleDeadlinesAndClearsActiveTimer()
+    {
+        var folder = Directory.CreateTempSubdirectory("revoke-timer-");
+        var (settingsPath, logPath) = (Settings.FilePath, Log.FilePath);
+        Settings.FilePath = Path.Combine(folder.FullName, "settings.json");
+        Log.FilePath = Path.Combine(folder.FullName, "Revoke.log");
+        try
+        {
+            var exe = Path.Combine(folder.FullName, "revoke-timed.exe");
+            File.Copy(Path.Combine(Environment.SystemDirectory, "PING.EXE"), exe);
+            var client = Client.FromPath(exe);
+            var end = DateTimeOffset.Now.AddMinutes(30);
+            new Settings
+            {
+                Added = [client.Key],
+                InternetAllowances = new() { [client.Key] = end },
+            }.Save();
+
+            var model = new Model(Settings.Load());
+            var stale = model.SetTimer(client, Pane.Internet, NetworkDuration.OngoingDuration, replacing: end.AddMinutes(5));
+            Assert.True(stale.IsError);
+            Assert.True(model.Settings.InternetAllowances.ContainsKey(client.Key));
+
+            var kept = model.SetTimer(client, Pane.Internet, NetworkDuration.OngoingDuration, replacing: end);
+            Assert.False(kept.IsError, kept.Text);
+            Assert.False(model.Settings.InternetAllowances.ContainsKey(client.Key));
+            Assert.False(Settings.Load().InternetAllowances.ContainsKey(client.Key));
+        }
+        finally
+        {
+            (Settings.FilePath, Log.FilePath) = (settingsPath, logPath);
+            folder.Delete(recursive: true);
+        }
+    }
+
     /// <summary>Access that's on for now outlives a restart of Revoke, and a program that
     /// isn't running stays listed with its end time, so there's something to take back.</summary>
     [Fact]

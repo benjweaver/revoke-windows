@@ -49,6 +49,7 @@ public sealed partial class PanelWindow : Window
     readonly Dictionary<(Client, Pane), ForNowView> forNow = [];
     readonly Dictionary<string, BitmapImage> images = [];
     List<(Client, Pane)> forNowOrder = [];
+    List<(string ClientKey, string Name, Pane Pane)> allowMenuSignature = [];
     List<string> keyItems = [];
     Activity? announced;
     List<string> order = [];
@@ -204,7 +205,8 @@ public sealed partial class PanelWindow : Window
         AutomationProperties.SetName(Activity, view.Activity?.IsError == true ? $"Failed: {Activity.Text}" : Activity.Text);
         Announce(view.Activity);
         Footnote.Visibility = view.HelperInstalled ? Visibility.Collapsed : Visibility.Visible;
-        RenderForNow(snapshot, view.Busy);
+        RenderAllowTemporarily(snapshot, view.Busy, view.HelperRunning);
+        RenderForNow(snapshot, view.Busy, view.HelperRunning);
 
         // Sections and rows, rebuilt only when the set or order changes, so a switch with
         // keyboard focus keeps it across the updates every couple of seconds.
@@ -219,7 +221,7 @@ public sealed partial class PanelWindow : Window
         foreach (var row in snapshot.AllRows)
         {
             if (!rows.TryGetValue(row.Client, out var rowView)) rows[row.Client] = rowView = new RowView(this, row.Client);
-            rowView.Update(row, view.Busy, !view.HelperInstalled);
+            rowView.Update(row, view.Busy, !view.HelperInstalled, view.HelperRunning);
         }
         foreach (var gone in rows.Keys.Where(c => !snapshot.AllRows.Any(r => r.Client == c)).ToList()) rows.Remove(gone);
         if (!newOrder.SequenceEqual(order))
@@ -293,8 +295,38 @@ public sealed partial class PanelWindow : Window
             activity.IsError ? $"Failed: {activity.Text}" : activity.Text, "RevokeActivity");
     }
 
+    /// <summary>Header menu to start a network timer without waiting for an app to ask.</summary>
+    void RenderAllowTemporarily(Snapshot snapshot, bool busy, bool helperRunning)
+    {
+        var entries = snapshot.AllRows
+            .SelectMany(row => Allowances.AvailableTimers(row, helperRunning).Select(pane => (Row: row, Pane: pane)))
+            .OrderBy(item => item.Row.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(item => item.Pane)
+            .ToList();
+        AllowTemporarilyButton.Visibility = entries.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AllowTemporarilyButton.IsEnabled = !busy && helperRunning;
+        var signature = entries.Select(item => (item.Row.Client.Key, item.Row.Name, item.Pane)).ToList();
+        if (signature.SequenceEqual(allowMenuSignature)) return;
+        allowMenuSignature = signature;
+        AllowTemporarilyMenu.Items.Clear();
+        foreach (var (row, pane) in entries)
+        {
+            var submenu = new MenuFlyoutSubItem { Text = $"{row.Name} · {Model.Title(pane)}" };
+            foreach (var minutes in Settings.TimerChoices)
+            {
+                var item = new MenuFlyoutItem { Text = Settings.Describe(minutes) };
+                var target = row.Client;
+                var targetPane = pane;
+                var duration = minutes;
+                item.Click += async (_, _) => await controller.SetTimerAsync(target, targetPane, new NetworkDuration.Timed(duration));
+                submenu.Items.Add(item);
+            }
+            AllowTemporarilyMenu.Items.Add(submenu);
+        }
+    }
+
     /// <summary>Everything that's on only for now, soonest to end first.</summary>
-    void RenderForNow(Snapshot snapshot, bool busy)
+    void RenderForNow(Snapshot snapshot, bool busy, bool helperRunning)
     {
         var now = DateTimeOffset.Now;
         var items = snapshot.AllRows
@@ -305,7 +337,7 @@ public sealed partial class PanelWindow : Window
         {
             var key = (item.Row.Client, item.Pane);
             if (!forNow.TryGetValue(key, out var view)) forNow[key] = view = new ForNowView(this, item.Row.Client, item.Pane);
-            view.Update(item.Row, item.Until, now, busy);
+            view.Update(item.Row, item.Until, now, busy, helperRunning);
         }
         var order = items.Select(i => (i.Row.Client, i.Pane)).ToList();
         foreach (var gone in forNow.Keys.Except(order).ToList()) forNow.Remove(gone);
@@ -557,7 +589,9 @@ public sealed partial class PanelWindow : Window
         {
             if (!on) return m.Revoke(targets.Select(r => r.Client).ToList(), [pane], null, allowAdmin: true);
             // Open a privacy settings page once, even for several watched apps.
-            var eligible = targets.Where(r => r.Cells.TryGetValue(pane, out var c) && c.Enabled).ToList();
+            var eligible = targets.Where(r => r.Cells.TryGetValue(pane, out var c) && c.Enabled
+                && (pane is not (Pane.Network or Pane.Internet) || !c.On)).ToList();
+            if (eligible.Count == 0) return Revoke.Core.Activity.Now($"Nothing to switch on for {Model.Title(pane).ToLowerInvariant()}");
             if (Model.CapabilityOf(pane) is not null) eligible = eligible.Take(1).ToList();
             var results = eligible.Select(row => m.Set(row.Client, pane, true)).ToList();
             return Revoke.Core.Activity.Now(string.Join("; ", results.Select(r => r.Text)), results.Any(r => r.IsError));
@@ -679,6 +713,12 @@ public sealed partial class PanelWindow : Window
         App.Current.ShowSettings();
     }
 
+    void OpenProfile(Client client)
+    {
+        Hide();
+        App.Current.ShowSettings(client);
+    }
+
     void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key == Windows.System.VirtualKey.Escape) Hide();
@@ -693,6 +733,11 @@ public sealed partial class PanelWindow : Window
         readonly TextBlock letter = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontSize = 12 };
         readonly TextBlock name = new() { TextTrimming = TextTrimming.CharacterEllipsis };
         readonly TextBlock detail = new() { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
+        readonly MenuFlyoutSubItem allowLocalSubmenu = new() { Text = "Allow local network temporarily", Icon = new FontIcon { Glyph = "\uE823" } };
+        readonly MenuFlyoutSubItem allowInternetSubmenu = new() { Text = "Allow internet temporarily", Icon = new FontIcon { Glyph = "\uE823" } };
+        readonly MenuFlyoutItem profileItem = new() { Text = "Permission profile…", Icon = new FontIcon { Glyph = "\uE713" } };
+        readonly MenuFlyoutSubItem reviewSubmenu = new() { Text = "Review in Settings", Icon = new FontIcon { Glyph = "\uE770" } };
+        readonly MenuFlyoutSeparator menuSeparator = new();
         // Like Task Manager's: for an app, or a helper it left behind, running with no window to close.
         readonly MenuFlyoutItem endTask = new() { Text = "End task", Icon = new FontIcon { Glyph = "\uE71A" } };
         readonly Dictionary<Pane, CellView> cells = [];
@@ -730,6 +775,16 @@ public sealed partial class PanelWindow : Window
             ToolTipService.SetToolTip(app, client.Key);
             Root.Children.Add(app);
 
+            PopulateTimerMenu(allowLocalSubmenu, client, Pane.Network);
+            PopulateTimerMenu(allowInternetSubmenu, client, Pane.Internet);
+            profileItem.Click += (_, _) => panel.OpenProfile(client);
+            foreach (var pane in new[] { Pane.Screen, Pane.Camera, Pane.Microphone, Pane.Location })
+            {
+                var reviewPane = pane;
+                var item = new MenuFlyoutItem { Text = $"{Model.Title(pane)}…" };
+                item.Click += async (_, _) => await panel.controller.OpenPrivacySettingsAsync(reviewPane, name.Text);
+                reviewSubmenu.Items.Add(item);
+            }
             // Right-click: watch an app, stop watching it, or hide one from the other apps.
             watch.Click += async (_, _) => await panel.controller.SetWatchedAsync(client, true);
             hide.Click += async (_, _) => await panel.controller.SetHiddenAsync(client, true);
@@ -737,6 +792,11 @@ public sealed partial class PanelWindow : Window
             // What switching Running off does: the app, everything it started, and its service.
             endTask.Click += async (_, _) => await panel.controller.ActAsync(m => m.Set(client, Pane.Running, false));
             var menu = new MenuFlyout();
+            menu.Items.Add(allowLocalSubmenu);
+            menu.Items.Add(allowInternetSubmenu);
+            menu.Items.Add(profileItem);
+            menu.Items.Add(reviewSubmenu);
+            menu.Items.Add(menuSeparator);
             menu.Items.Add(endTask);
             menu.Items.Add(watch);
             menu.Items.Add(hide);
@@ -756,10 +816,27 @@ public sealed partial class PanelWindow : Window
             Root.Children.Add(revoke);
         }
 
-        public void Update(Row row, bool busy, bool askForAdmin)
+        void PopulateTimerMenu(MenuFlyoutSubItem submenu, Client client, Pane pane)
+        {
+            foreach (var minutes in Settings.TimerChoices)
+            {
+                var item = new MenuFlyoutItem { Text = Settings.Describe(minutes) };
+                var duration = minutes;
+                item.Click += async (_, _) => await panel.controller.SetTimerAsync(client, pane, new NetworkDuration.Timed(duration));
+                submenu.Items.Add(item);
+            }
+        }
+
+        public void Update(Row row, bool busy, bool askForAdmin, bool helperRunning)
         {
             name.Text = row.Name;
             AutomationProperties.SetName(Root, row.Name);
+            var available = Allowances.AvailableTimers(row, helperRunning);
+            allowLocalSubmenu.Visibility = available.Contains(Pane.Network) ? Visibility.Visible : Visibility.Collapsed;
+            allowInternetSubmenu.Visibility = available.Contains(Pane.Internet) ? Visibility.Visible : Visibility.Collapsed;
+            allowLocalSubmenu.IsEnabled = allowInternetSubmenu.IsEnabled = !busy;
+            reviewSubmenu.Visibility = row.Client.Kind == ClientKind.Package ? Visibility.Visible : Visibility.Collapsed;
+            menuSeparator.Visibility = Visibility.Visible;
             watch.Visibility = hide.Visibility = row.Watched ? Visibility.Collapsed : Visibility.Visible;
             unwatch.Visibility = row.Watched ? Visibility.Visible : Visibility.Collapsed;
             letter.Text = row.Name[..1].ToUpperInvariant();
@@ -814,7 +891,10 @@ public sealed partial class PanelWindow : Window
         readonly Image icon = new() { Width = 24, Height = 24 };
         readonly TextBlock name = new() { TextTrimming = TextTrimming.CharacterEllipsis };
         readonly TextBlock detail = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        readonly Button changeTime = new() { Content = "Change time", VerticalAlignment = VerticalAlignment.Center };
+        readonly Button keepOn = new() { Content = "Keep on", VerticalAlignment = VerticalAlignment.Center };
         readonly Button end = new() { Content = "End now", VerticalAlignment = VerticalAlignment.Center };
+        DateTimeOffset currentUntil;
 
         public ForNowView(PanelWindow panel, Client client, Pane pane)
         {
@@ -837,22 +917,45 @@ public sealed partial class PanelWindow : Window
             text.Children.Add(detail);
             Grid.SetColumn(text, 1);
             Root.Children.Add(text);
+
+            var changeMenu = new MenuFlyout();
+            foreach (var minutes in Settings.TimerChoices)
+            {
+                var item = new MenuFlyoutItem { Text = $"{Settings.Describe(minutes)} from now" };
+                var duration = minutes;
+                item.Click += async (_, _) => await panel.controller.SetTimerAsync(client, pane, new NetworkDuration.Timed(duration), replacing: currentUntil);
+                changeMenu.Items.Add(item);
+            }
+            changeTime.Flyout = changeMenu;
+            keepOn.Click += async (_, _) => await panel.controller.SetTimerAsync(client, pane, NetworkDuration.OngoingDuration, replacing: currentUntil);
             end.Click += async (_, _) => await panel.controller.ActAsync(m => m.Set(client, pane, false));
-            Grid.SetColumn(end, 2);
-            Root.Children.Add(end);
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            actions.Children.Add(changeTime);
+            actions.Children.Add(keepOn);
+            actions.Children.Add(end);
+            Grid.SetColumn(actions, 2);
+            Root.Children.Add(actions);
         }
 
-        public void Update(Row row, DateTimeOffset until, DateTimeOffset now, bool busy)
+        public void Update(Row row, DateTimeOffset until, DateTimeOffset now, bool busy, bool helperRunning)
         {
+            currentUntil = until;
             var what = Model.Title(pane);
             var left = Settings.Describe(Allowances.MinutesLeft(until, now));
             var then = pane == Pane.Network ? "blocks it from your local network again" : "limits its internet again";
             name.Text = $"{row.Name} · {what}";
             detail.Text = $"Until {until:t} · {left} left. Then Revoke {then}.";
             icon.Source = panel.Image(row.Icon?.For(panel.OnLight));
+            changeTime.IsEnabled = !busy && helperRunning;
+            keepOn.IsEnabled = !busy;
             end.IsEnabled = !busy;
             AutomationProperties.SetName(Root, $"{row.Name}, {what}, on for now");
+            AutomationProperties.SetName(changeTime, $"Change time for {row.Name}'s {what.ToLowerInvariant()}");
+            AutomationProperties.SetName(keepOn, $"Keep {what.ToLowerInvariant()} on for {row.Name} without a timer");
             AutomationProperties.SetName(end, $"End {what.ToLowerInvariant()} for {row.Name} now");
+            SetTip(changeTime, "Set a new duration from now. You can shorten or extend this timer without switching access off.");
+            SetTip(keepOn, "Removes this timer without interrupting access. Your automatic stop settings still apply.");
             SetTip(end, $"Takes {what.ToLowerInvariant()} back from {row.Name} now, without waiting for {until:t}.");
         }
     }
