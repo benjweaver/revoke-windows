@@ -7,6 +7,42 @@ from its section below.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
+### Added
+
+- Set separate Local network and Internet timers, automatic stop rules (time limit with
+  an explicit **Off** choice, last-window-close, quit, and lock/sleep), and Internet
+  limiting on automatic stops for each app in **Permission profile** (from the row
+  right-click menu or **Settings › Watched apps**). Timed requests use the shortest
+  applicable duration, and the profile dialog scrolls cleanly on small displays.
+- Start a Local network or Internet timer from **Allow temporarily** in the panel header
+  or a row's right-click menu without waiting for an app to ask. **Change time** in the
+  **On for now** strip shortens or extends a running timer without re-blocking.
+- Choose **Keep on** in a verified network access request prompt or beside a running
+  timer to remove the timer without interrupting access. Unverified/claimed requests
+  never offer **Keep on**.
+- Right-click a packaged app and choose **Review in Settings** to open Screen capture,
+  Camera, Microphone, or Location in Windows Settings without revoking first.
+- T3 Code (and T3 Code Dev, including `t3code://` and `t3code-dev://` links and managed
+  tools under `%USERPROFILE%\.t3\tools\`), OpenCode Desktop, Cursor, and Zed are watched
+  by default.
+- Standalone coding-agent CLI support (`cli:` keys) for `t3`, `claude`, `codex`, `agy`,
+  `cursor-agent`, `grok`, `copilot`, `kiro-cli`, `opencode`, `pi`, `muse`, `fx`,
+  `devin`, `gemini`, and `droid`, including Running / End task, time limits, profiles,
+  timers, access-request tracing, and firewall rules for dedicated executables (shared
+  runtimes like `node.exe` and `cmd.exe` are never added to firewall rules).
+
+### Changed
+
+- Access request prompts name every affected client in the chain, label profile-shortened
+  timers, use **Allow for …** for traced network requests and **Open Settings** for
+  privacy requests, and wait for the firewall change to succeed before replying `yes`.
+- Switching Local network or Internet on from the **All watched apps** row applies only
+  to currently restricted apps and honors each app's profile timer.
+- Apps with custom profiles, active rules, or active timers remain visible in the panel
+  and editable in Settings after quitting.
+
 ## [0.6.1] - 2026-12-23
 
 ### Fixed
@@ -314,6 +350,7 @@ from its section below.
 - Apps signed by Anthropic and OpenAI are watched by default.
 - A one-line install, update and uninstall in PowerShell.
 
+[0.7.0]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.7.0
 [0.6.1]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.6.1
 [0.6.0]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.6.0
 [0.5.0]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.5.0
