@@ -29,8 +29,9 @@ public abstract record ElevatedOp
     public sealed record BlockInternet(string ClientKey, string Label, string Program, string[] Hosts) : ElevatedOp;
     /// <summary>Removes every internet-host allowlist rule Revoke added for a client.</summary>
     public sealed record RemoveInternetBlocks(string ClientKey) : ElevatedOp;
-    /// <summary>Switches a machine-wide Run value on or off, the way Settings › Apps › Startup does.</summary>
-    public sealed record SetMachineStartup(bool Wow64, string Name, bool Enabled) : ElevatedOp;
+    /// <summary>Switches a machine-wide Run value on or off, the way Settings › Apps › Startup does,
+    /// or with <paramref name="Folder"/> a shortcut in the Startup folder for every user.</summary>
+    public sealed record SetMachineStartup(bool Wow64, string Name, bool Enabled, bool Folder = false) : ElevatedOp;
 }
 
 /// <summary>
@@ -52,7 +53,7 @@ public static class Elevated
         ElevatedOp.RemoveBlocks r => $"Unblock {r.ClientKey}",
         ElevatedOp.BlockInternet b => $"Block internet for {b.Program}",
         ElevatedOp.RemoveInternetBlocks r => $"Unblock internet for {r.ClientKey}",
-        ElevatedOp.SetMachineStartup m => $"{(m.Enabled ? "Enable" : "Disable")} startup {m.Name}",
+        ElevatedOp.SetMachineStartup m => $"{(m.Enabled ? "Enable" : "Disable")} startup {(m.Folder ? "shortcut " : "")}{m.Name}",
         _ => op?.ToString() ?? "Invalid change",
     };
 

@@ -7,6 +7,50 @@ from its section below.
 
 ## [Unreleased]
 
+### Added
+
+- The Startup switch covers scheduled tasks that start a watched app in the background,
+  which Task Manager's Startup apps list leaves out. T3 Code's background service
+  (`t3 service install`) is one: its task starts the server when you sign in and tries
+  again every minute, so the server came back within a minute of being stopped.
+  Switching Startup off disables the task, and Running's help says when a task can start
+  the app again. Only tasks that run as you without elevation are listed. When an app
+  registers its task again, which switches it back on, Revoke switches it off again
+  within a minute while Startup is off for the app.
+- The Startup switch covers shortcuts in the Startup folders, yours and the one for
+  every user (which needs admin rights), switched the way Task Manager switches them.
+- A coding-agent CLI has no window to close, so stopping is its close: with "when an
+  app's last window closes" on, Revoke takes a CLI's links back once it stops running.
+  Its other switches stay as they are.
+
+### Changed
+
+- The copies of other agents that T3 Code keeps under `%USERPROFILE%\.t3\tools\` (its
+  managed Codex, and agents it installs from the ACP registry: Claude, Codex, Cursor,
+  Grok Build, GitHub Copilot, Kiro, OpenCode, Pi, Muse Code, Devin, Gemini, and Factory
+  Droid) show in their own CLI's row, with that CLI's allowed hosts, instead of T3
+  Code's. T3 Code's own firewall rules no longer name them.
+- Revoking Startup and Running together switches Startup off first, so a scheduled task
+  can't start the app again in between.
+- A program inside a watched app's own folder shows in the app's row and stops with it,
+  whatever started it. Grok Build's agent host, which the app starts detached on the
+  `node.exe` it ships, used to show as the Grok CLI and keep running after the window
+  closed.
+- A program from a packaged app's folder that a CLI runs without the app (the Codex CLI
+  uses the `node_repl.exe` ChatGPT ships) counts for the CLI. ChatGPT no longer shows as
+  running while it's closed.
+
+### Fixed
+
+- GitHub Copilot CLI's native program, which npm installs in a package of its own
+  (`@github\copilot-win32-x64`), is recognized as the Copilot CLI.
+- A watched app with nothing but its processes (no links, startup entry, or service)
+  has no row once it quits, and what it left running was never stopped. It is now.
+- Local network and Internet blocks for a packaged app no longer cover programs that
+  are part of Windows, such as `RuntimeBroker.exe` and `dllhost.exe`, which run with the
+  app's identity. A firewall rule names a program by its path, so those rules also
+  covered every other app's. Rules made before go when the switch is next turned on.
+
 ## [0.7.0] - 2026-12-28
 
 ### Added

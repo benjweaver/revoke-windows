@@ -58,6 +58,9 @@ public sealed class Settings
     /// <summary>Apps whose links and files Revoke asks about before they open them, by
     /// client key. Revoke takes them back whenever an app registers itself again.</summary>
     public HashSet<string> BlockLinks { get; set; } = [];
+    /// <summary>Apps whose scheduled tasks Revoke switched off, by client key. Revoke
+    /// switches one off again when the app registers it again, until Startup is switched on.</summary>
+    public HashSet<string> KeepTasksOff { get; set; } = [];
     /// <summary>Hosts every limited app may reach besides its developer's own.</summary>
     public List<string> ExtraInternetHosts { get; set; } = [];
     /// <summary>When access given for a while ends, by client key. Saved, so a Revoke that
@@ -105,6 +108,7 @@ public sealed class Settings
         ServiceStarts ??= [];
         KeepStopped = new HashSet<string>(KeepStopped ?? [], StringComparer.OrdinalIgnoreCase);
         BlockLinks ??= [];
+        KeepTasksOff ??= [];
         NetworkAllowances ??= [];
         InternetAllowances ??= [];
         Profiles ??= [];

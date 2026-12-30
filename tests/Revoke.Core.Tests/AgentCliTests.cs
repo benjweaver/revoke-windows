@@ -64,6 +64,51 @@ public class AgentCliTests
         Assert.Equal(expected, AgentCli.CanonicalId(path, publisher));
     }
 
+    /// <summary>T3 Code keeps its own copies of other agents under its tools folder: the
+    /// Codex and Antigravity it manages, and agents from the ACP registry under their
+    /// registry IDs. Each is its own CLI's, so it gets that CLI's row and hosts; a registry
+    /// agent Revoke doesn't know stays T3 Code's.</summary>
+    [Theory]
+    [InlineData(@"C:\Users\dev\.t3\tools\codex\0.200.0\bin\codex.exe", "cli:codex")]
+    [InlineData(@"C:\Users\dev\.t3\tools\codex\0.200.0\bin\codex-code-mode-host.exe", "cli:codex")]
+    [InlineData(@"C:\Users\dev\.t3\tools\codex\0.200.0\codex-path\rg.exe", "cli:codex")]
+    [InlineData(@"C:\Users\dev\.t3\tools\codex-acp\2.18.0\npm\codex-acp.cmd", "cli:codex")]
+    [InlineData(@"C:\Users\dev\.t3\tools\claude-acp\0.120.1\npm\claude-agent-acp.cmd", "cli:claude")]
+    [InlineData(@"C:\Users\dev\.t3\tools\antigravity-acp\win32-x64\versions\0f3a9c2b77d1e455\agy.exe", "cli:agy")]
+    [InlineData(@"C:\Users\dev\.t3\tools\cursor\2026.12.1\windows-x86_64\dist-package\cursor-agent.cmd", "cli:cursor-agent")]
+    [InlineData(@"C:\Users\dev\.t3\tools\grok-build\1.0.122\npm\grok.cmd", "cli:grok")]
+    [InlineData(@"C:\Users\dev\.t3\tools\github-copilot-cli\1.0.129\npm\node_modules\@github\copilot-win32-x64\copilot.exe", "cli:copilot")]
+    [InlineData(@"C:\Users\dev\AppData\Roaming\npm\node_modules\@github\copilot-win32-x64\copilot.exe", "cli:copilot")]
+    [InlineData(@"C:\Users\dev\.t3\tools\kiro\1.9.0\windows-x86_64\kiro-cli.exe", "cli:kiro")]
+    [InlineData(@"C:\Users\dev\.t3\tools\opencode\1.20.3\windows-x86_64\opencode.exe", "cli:opencode")]
+    [InlineData(@"C:\Users\dev\.t3\tools\opencode-v2\1.20.3\windows-x86_64\opencode.exe", "cli:opencode")]
+    [InlineData(@"C:\Users\dev\.t3\tools\pi-acp\0.0.36\npm\pi-acp.cmd", "cli:pi")]
+    [InlineData(@"C:\Users\dev\.t3\tools\muse-code\0.9.1\windows-x86_64\muse.exe", "cli:muse")]
+    [InlineData(@"C:\Users\dev\.t3\tools\devin\3.4.0\windows-x86_64\bin\devin.exe", "cli:devin")]
+    [InlineData(@"C:\Users\dev\.t3\tools\gemini\0.74.1\npm\gemini.cmd", "cli:gemini")]
+    [InlineData(@"C:\Users\dev\.t3\tools\factory-droid\1.42.0\npm\droid.cmd", "cli:droid")]
+    [InlineData(@"C:\Users\dev\.t3\tools\goose\1.30.0\windows-x86_64\goose-package\goose.exe", "cli:t3")]
+    [InlineData(@"C:\Users\dev\.t3\tools\chrome-headless-shell\win64\159.0.8154.112\chrome-headless-shell.exe", "cli:t3")]
+    [InlineData(@"C:\Users\dev\.t3\runtime\launcher\t3.exe", "cli:t3")]
+    public void GivesT3CodesCopiesOfOtherAgentsToTheirOwnCli(string path, string expected)
+    {
+        Assert.Equal(expected, AgentCli.CanonicalId(path));
+        // T3 Code's own row, and its firewall rules, leave the other agents' programs out.
+        Assert.Equal(expected == "cli:t3", AgentCli.MatchIds(path).Contains("cli:t3"));
+    }
+
+    /// <summary>The same copies when they run inside a shared runtime, which only the
+    /// command line tells apart.</summary>
+    [Theory]
+    [InlineData(@"C:\Program Files\nodejs\node.exe", @"C:\Users\dev\.t3\tools\factory-droid\1.42.0\npm\node_modules\droid\bin\droid.js", "cli:droid")]
+    [InlineData(@"C:\Program Files\nodejs\node.exe", @"C:\Users\dev\.t3\tools\gemini\0.74.1\npm\node_modules\@google\gemini-cli\dist\index.js", "cli:gemini")]
+    [InlineData(@"C:\Windows\System32\cmd.exe", @"C:\Users\dev\.t3\tools\codex-acp\2.18.0\npm\codex-acp.cmd", "cli:codex")]
+    [InlineData(@"C:\Program Files\nodejs\node.exe", @"C:\Users\dev\.t3\tools\cline\3.0.77\npm\node_modules\cline\dist\cli.js", "cli:t3")]
+    public void GivesT3CodesInterpretedCopiesToTheirOwnCli(string interpreter, string script, string expected)
+    {
+        Assert.Equal(expected, AgentCli.CanonicalId(interpreter, arguments: [interpreter, script, "--acp"]));
+    }
+
     [Fact]
     public void ParsesWindowsCommandLines()
     {
@@ -225,5 +270,30 @@ public class AgentCliTests
         {
             root.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public void GrokBuildsAgentHostBelongsToTheAppNotTheGrokCli()
+    {
+        // The app starts its agent host detached, on the node.exe it ships. Its arguments
+        // name ~/.grok, which is also where the Grok CLI keeps its files.
+        const string node = @"C:\Program Files\cursor\resources\app\resources\helpers\node.exe";
+        string[] arguments =
+        [
+            node, @"C:\Program Files\cursor\resources\app\extensions\cursor-agent-host\dist\daemon.js",
+            "--listen", @"unix://\\.\pipe\grok-build-desktop-dev-0123456789ab",
+            "--blobs-dir", @"C:\Users\dev\.grok\agent-host-daemon", "--agents-dir", @"C:\Users\dev\.grok\agent-host-daemon",
+        ];
+        Assert.Null(AgentCli.CanonicalId(node, arguments: arguments));
+
+        // So it's a program inside the app's folder, which shows in the app's row and
+        // stops with it.
+        var shared = new HashSet<string>(StringComparer.Ordinal) { @"c:\program files" };
+        Assert.True(Model.IsInside(Client.FromPath(node).Id, Client.FromPath(@"C:\Program Files\cursor\Cursor.exe").Id, shared));
+
+        // The Grok CLI itself, run by a node.exe of the person's own, is still the CLI.
+        const string own = @"C:\Program Files\nodejs\node.exe";
+        Assert.Equal("cli:grok", AgentCli.CanonicalId(own,
+            arguments: [own, @"C:\Users\dev\AppData\Roaming\npm\node_modules\@xai-official\grok\dist\index.js"]));
     }
 }

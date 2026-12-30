@@ -144,6 +144,8 @@ public class HelperTests
         Assert.NotNull(Policy().Check(new ElevatedOp.SetMachineStartup(false, "Backup", false)));
         // The 32-bit list has no Claude entry.
         Assert.NotNull(Policy().Check(new ElevatedOp.SetMachineStartup(true, "Claude", false)));
+        // A shortcut in the shared Startup folder isn't a Run value, whatever it's called.
+        Assert.NotNull(Policy().Check(new ElevatedOp.SetMachineStartup(false, "Claude", false, Folder: true)));
     }
 
     [Fact]
@@ -157,10 +159,14 @@ public class HelperTests
             new ElevatedOp.BlockLocalNetwork("pkg:A_b", "Sample app", @"C:\a.exe"),
             new ElevatedOp.RemoveBlocks("pkg:A_b"),
             new ElevatedOp.SetMachineStartup(true, "Claude", true),
+            new ElevatedOp.SetMachineStartup(false, "Agent.lnk", false, Folder: true),
         ];
         var json = JsonSerializer.Serialize(new HelperRequest(ops), Helper.Json);
         Assert.DoesNotContain('\n', json);
         Assert.Equal(ops, JsonSerializer.Deserialize<HelperRequest>(json, Helper.Json)!.Ops);
+        // A change written before shortcuts were switched this way is still a Run value.
+        Assert.Equal(new ElevatedOp.SetMachineStartup(false, "Claude", true), JsonSerializer.Deserialize<HelperRequest>(
+            """{"ops":[{"op":"setMachineStartup","wow64":false,"name":"Claude","enabled":true}]}""", Helper.Json)!.Ops[0]);
         // Unknown kinds of change don't deserialize into something the helper would run.
         Assert.ThrowsAny<JsonException>(() => JsonSerializer.Deserialize<HelperRequest>(
             """{"ops":[{"op":"runAnything","command":"calc"}]}""", Helper.Json));

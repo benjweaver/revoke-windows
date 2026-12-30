@@ -75,6 +75,23 @@ public partial class FirewallProgramsTests : IDisposable
     }
 
     [Fact]
+    public void ProgramsOfLeavesOutProgramsThatArePartOfWindows()
+    {
+        // A packaged app's processes include Windows' own, running with the app's identity.
+        // A rule for one would name it by path, and cover every other app's too.
+        var broker = Path.Combine(Environment.SystemDirectory, "RuntimeBroker.exe");
+        Assert.SkipUnless(File.Exists(broker), "RuntimeBroker.exe isn't on this PC.");
+        var pkgDir = Path.Combine(tempDir, "WindowsApps", "Pkg_1.0.0.0_x64__abc123def456");
+        Directory.CreateDirectory(pkgDir);
+        var appExe = Path.Combine(pkgDir, "App.exe");
+        File.WriteAllBytes(appExe, []);
+
+        var programs = Model.ProgramsOf(Client.Package("Pkg_abc123def456"), [appExe, broker], []);
+
+        Assert.Equal([appExe], programs, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void ParsesFirewallProtocolForCoverageChecks()
     {
         var rule = Firewall.Parse("id", @"v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=17|App=C:\Apps\app.exe|Desc=revoke-internet:exe:c:\apps\app.exe|EmbedCtxt=Revoke|");
