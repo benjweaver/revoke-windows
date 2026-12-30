@@ -38,7 +38,7 @@ in Settings to **Only while running**.
 | Column | On means | Switching off |
 |---|---|---|
 | Running | The app, its helpers, or its service are running | Stops the app, its whole process tree, and its service (which can start again with Windows or when the app asks) |
-| Startup | It opens when you sign in, as Task Manager's Startup apps list shows | Turns off its startup task or Run entry |
+| Startup | It opens when you sign in, as Task Manager's Startup apps list shows (a startup task, a Run entry, or a shortcut in a Startup folder), or one of your scheduled tasks starts it in the background, which that list leaves out | Turns off its startup task, Run entry, or shortcut, and disables the scheduled task |
 | Service | A Windows service it installed is allowed to run. Task Manager's Startup apps list leaves these out | Stops the service and keeps it stopped until you switch it back on. **This can break the app**: features that need the service stop working. Revoke asks first |
 | Links | Web pages, emails, documents, and other apps can open it with a link (`claude://`, `codex://`, `claude-cli://`, `t3code://`) or a file it opens (`.skill`, `.csv`) | Revoke opens instead, shows you the whole link and who sent it, and opens the app only if you say so (below) |
 | Screen | It may capture the screen through Windows' screenshot API | Denies it in Settings › Privacy & security |
@@ -73,6 +73,17 @@ still asks first, unless you've switched that off.
 Switching Running on in an app row opens the app. Switching a privacy column back on opens Settings,
 where only you can grant access.
 
+An app can also have Windows start it from Task Scheduler, with no window and no entry
+in Task Manager's Startup apps list. T3 Code's background service does: `t3 service
+install` registers a task that starts its server when you sign in and tries again every
+minute, so the server comes back within a minute of being stopped. Revoke lists such a
+task under Startup. Switching Startup off disables the task; switching Running off as
+well stops what it started. Automatic stops and **Revoke all watched** do both. Revoke
+reads the tasks that run as you without elevation, which are the ones you can switch
+without admin rights. Registering a task again replaces it, switched on, which an
+update of T3 Code's service does; while Startup is off for the app, Revoke switches the
+task off again within a minute and says so. Switch Startup on to allow it.
+
 Apps install services because they need them: Claude's Cowork features run in
 CoworkVMService, for one. Switching one off means Revoke stops it whenever it starts, at
 boot or when the app starts it, until you switch it back on. Revoke confirms before
@@ -96,9 +107,17 @@ and the GitHub Copilot app are watched by default; any other app with a window o
 added in Settings. Revoke also watches standalone coding-agent CLIs outside an app: `t3`,
 `claude`, `codex`, `agy`, `cursor-agent`, `grok`, `copilot`, `kiro-cli`, `opencode`, `pi`,
 `muse`, `fx`, `devin`, `gemini`, and `droid`, plus T3 Code's managed tools under
-`%USERPROFILE%\.t3\tools\` (such as ACP agents and `cloudflared`). A watched program that
+`%USERPROFILE%\.t3\tools\` (such as ACP agents and `cloudflared`). The copies of those
+CLIs that T3 Code keeps there itself (its managed Codex and Antigravity, and agents it
+installs from the ACP registry) show in their own CLI's row, with that CLI's hosts; a
+registry agent Revoke doesn't know shows in T3 Code's row. A watched program that
 only runs because another watched app started it (Codex's node and code-mode helpers,
-Claude Code inside Claude) shows in that app's row, and stops with it. A line under an
+Claude Code inside Claude) shows in that app's row, and stops with it. So does a
+program inside the app's own folder, whatever started it: Grok Build starts its agent
+host detached, on the `node.exe` it ships, so that it outlives the window, and closing
+Grok Build stops it. A program from a packaged app's folder that a CLI runs without
+the app (the Codex CLI uses the `node_repl.exe` ChatGPT ships) counts for the CLI, so
+ChatGPT doesn't show as running while it's closed. A line under an
 app's name says what it is when its name doesn't, like "Includes Codex" under ChatGPT.
 
 **End all tasks**, beside it and in the tray menu, only stops the watched apps,
@@ -122,6 +141,8 @@ in its Permission profile):
   instead, and also stops their services and anything they started that's still running
   after they quit. Services remain allowed to start again when the app needs them;
   stopping services that require admin rights uses the installed admin helper.
+  A coding-agent CLI has no window to close, so stopping is its close: Revoke takes its
+  links back then, and leaves its other switches as they are.
 - **when a watched app quits.** Every watched app from the same developer has its links,
   startup, and privacy switches turned off once none of them has a window open, so
   quitting ChatGPT also covers Codex Computer Use. Programs still running, like Claude
@@ -264,6 +285,30 @@ as described under [Build](#build).
   but Windows Firewall cannot isolate them without blocking every script that shares that
   runtime. DNS stays open so the internet keeps working, since Chromium-based apps send it
   straight to the router.
+- **Scheduled tasks that run elevated, or as another account, aren't listed.** Windows
+  doesn't let Revoke read those without admin rights, so the Startup switch leaves them
+  alone. What such a task starts still shows as running, and stops with its Running
+  switch. None of the watched apps registers one.
+- **An agent running somewhere else isn't a program here.** T3 Code can run its server
+  inside WSL or on another machine over SSH. Stopping T3 Code ends the `wsl.exe` or
+  `ssh.exe` it started, and whatever runs on the other side is out of Revoke's reach.
+  A route T3 Code set up with `tailscale serve --bg` stays in Tailscale after T3 Code
+  stops; it leads to a port nothing is listening on until T3 Code runs again. Remove
+  it with `tailscale serve reset` if you don't want it.
+- **Stopping what an app started follows the process tree.** A program that asks
+  Windows to start something for it (through Task Scheduler, WMI, or the shell) isn't
+  its child, so it isn't stopped with the app unless it's one of the app's own
+  programs. A scheduled task it made shows under Startup.
+- **Closing an app stops its installer too.** An app that updates itself as it quits
+  (T3 Code, Antigravity, Cursor, and others) starts a setup program and closes, and
+  Revoke stops everything the app started, so the update can be cut short. Leaving an
+  installer running would leave a way to keep something running after the window
+  closes, so nothing is left. Update with "when an app's last window closes" switched
+  off in that app's Permission profile, or run the app's installer yourself; if an app
+  won't open after an update, run its installer again.
+- **A firewall rule for a program covers everyone who runs it.** So Revoke never makes
+  one for a program that's part of Windows, even when a packaged app's processes
+  include one (`RuntimeBroker.exe`, `dllhost.exe`), or for a shared runtime.
 - **Updates move programs.** Packaged apps install each version in a new folder. When
   that happens after Revoke blocked an app, the Network switch shows a warning; switch
   it off again to cover the new version.

@@ -123,7 +123,12 @@ public sealed class Model
         /// <summary>Everything the client was running last tick, and what those started, so
         /// helpers it leaves behind when it quits can be stopped too.</summary>
         public List<Proc> Tree = [];
+        /// <summary>Its publisher, and whether closing it revokes, as of its last tick with
+        /// a row: an app with nothing but its processes has no row once it quits.</summary>
+        public string Publisher = "";
+        public bool Closes;
     }
+
 
     public Settings Settings { get; }
     public Snapshot Snapshot { get; private set; } = Snapshot.Empty;
@@ -143,6 +148,8 @@ public sealed class Model
     List<Package> packages = [];
     List<Service> services = [];
     Dictionary<string, CliInstall> installedClis = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The apps this user's scheduled tasks start, read with packages and services.</summary>
+    List<StartupEntry> scheduled = [];
     DateTime packagesRead = DateTime.MinValue;
     readonly Dictionary<string, string?> signers = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string?> descriptions = new(StringComparer.OrdinalIgnoreCase);
@@ -165,6 +172,8 @@ public sealed class Model
     readonly Dictionary<Client, DateTimeOffset> limitRetry = [];
     readonly Dictionary<(Client Client, Pane Pane), DateTimeOffset> firewallRepairRetry = [];
     readonly uint self = (uint)Environment.ProcessId;
+    DateTimeOffset tasksRetry = DateTimeOffset.MinValue;
+    static readonly string WindowsFolder = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
 
     public Model(Settings? settings = null)
     {
@@ -184,6 +193,7 @@ public sealed class Model
             if (force || !Packages.FullNames().SetEquals(packages.Select(p => p.FullName))) packages = Packages.Installed();
             services = Services.Read();
             installedClis = AgentCli.All.ToDictionary(c => c.Id, c => AgentCli.ScanInstalled(c.Id), StringComparer.OrdinalIgnoreCase);
+            scheduled = [.. Startup.ReadScheduled(), .. Startup.ReadShortcuts()];
             programsExist.Clear();
             clientsByPath.Clear();
             packagesRead = DateTime.UtcNow;
@@ -220,18 +230,28 @@ public sealed class Model
             f.Programs.UnionWith(install.Executables);
         }
         var windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var byPid = new Dictionary<uint, Proc>();
+        foreach (var proc in procs) byPid.TryAdd(proc.Pid, proc);
         foreach (var proc in procs)
         {
             if (proc.Pid == self) continue;
             var client = ClientOf(proc, windowsDir);
             if (client is null) continue;
+            // A program from a packaged app's folder, run without the package's identity
+            // by a coding-agent CLI (the Codex CLI runs the node_repl.exe ChatGPT ships),
+            // counts for the CLI that's running it, not for the app, which isn't open.
+            if (client.Kind == ClientKind.Package && proc.Family is null
+                && BorrowedBy(proc, byPid, parent => ClientOf(parent, windowsDir)) is { } borrower)
+            {
+                client = borrower;
+            }
             var f = For(client);
             if (proc.Path is { } p && !AgentCli.IsSharedInterpreter(p)) f.Programs.Add(p);
             f.Procs.Add(proc);
         }
         var consent = Consent.Read();
         foreach (var (client, entries) in consent.Entries) For(CanonicalClient(client)).Consent = entries;
-        foreach (var entry in Startup.Read(packages)) For(CanonicalClient(entry.Client)).Startup.Add(entry);
+        foreach (var entry in Startup.Read(packages).Concat(scheduled)) For(CanonicalClient(entry.Client)).Startup.Add(entry);
         foreach (var service in services)
         {
             var f = For(CanonicalClient(service.Client));
@@ -324,6 +344,25 @@ public sealed class Model
         return path.StartsWith(windowsDir, StringComparison.OrdinalIgnoreCase) ? null : ClientOf(path);
     }
 
+    /// <summary>The coding-agent CLI that started <paramref name="proc"/>, directly or
+    /// through other programs, if one did. A parent ID only counts if the parent started
+    /// first: Windows reuses process IDs.</summary>
+    internal static Client? BorrowedBy(Proc proc, IReadOnlyDictionary<uint, Proc> byPid, Func<Proc, Client?> clientOf)
+    {
+        var current = proc;
+        for (var depth = 0; depth < 32; depth++)
+        {
+            if (current.Parent == current.Pid || !byPid.TryGetValue(current.Parent, out var parent)
+                || parent.Started == 0 || parent.Started > current.Started)
+            {
+                return null;
+            }
+            if (clientOf(parent) is { Kind: ClientKind.Cli } cli) return cli;
+            current = parent;
+        }
+        return null;
+    }
+
     Client ClientOf(string path) =>
         clientsByPath.TryGetValue(path, out var client) ? client
         : clientsByPath[path] = AgentCli.CanonicalId(path) is { } cliId ? Client.Cli(cliId) : Client.FromPath(path);
@@ -377,6 +416,17 @@ public sealed class Model
                     ownerSize = below.Count;
                 }
             }
+            // Not below an app in the process tree, but a program inside its folder: an
+            // app can start its own background program detached, with nothing left to
+            // say what started it (Grok Build's agent host runs on the node.exe the app
+            // ships, through a relay that exits). Unless the person chose to watch it apart.
+            if (owner is null && !Settings.Added.Contains(client.Key))
+            {
+                owner = watched.Select(kv => kv.Key)
+                    .Where(other => other != client && other.Kind == ClientKind.Exe && IsInside(client.Id, other.Id, SharedFolders))
+                    .OrderByDescending(other => other.Id.Length)
+                    .FirstOrDefault();
+            }
             if (owner is null) continue;
             f.HelperOf = owner;
             all[owner].Helpers.Add(client);
@@ -392,6 +442,40 @@ public sealed class Model
             if (f.HelperOf is { } owner) all[owner].Helpers.Add(client);
         }
     }
+
+    /// <summary>Folders many apps share, lowercase as a client's path is. A program in one
+    /// isn't inside whichever app happens to sit beside it.</summary>
+    static readonly HashSet<string> SharedFolders = new[]
+    {
+        Environment.SpecialFolder.UserProfile, Environment.SpecialFolder.Desktop, Environment.SpecialFolder.MyDocuments,
+        Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.ApplicationData,
+        Environment.SpecialFolder.CommonApplicationData, Environment.SpecialFolder.ProgramFiles,
+        Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.Windows, Environment.SpecialFolder.System,
+    }
+        .Select(Environment.GetFolderPath)
+        .Where(folder => folder.Length > 0)
+        .SelectMany(folder => new[] { folder, Path.Combine(folder, "Programs"), Path.Combine(folder, "Downloads"), Path.Combine(folder, "Temp") })
+        .Select(folder => folder.TrimEnd('\\').ToLowerInvariant())
+        .ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>Whether the program <paramref name="helper"/> names is in a folder inside the
+    /// one <paramref name="app"/>'s program is in. Both are a client's lowercase path, where
+    /// a version folder is a "*". Never when the app sits in a folder many apps share, or
+    /// straight on a drive.</summary>
+    internal static bool IsInside(string helper, string app, IReadOnlySet<string> sharedFolders)
+    {
+        var appFolder = FolderOf(app);
+        var helperFolder = FolderOf(helper);
+        if (appFolder.Count(c => c == '\\') < 1 || sharedFolders.Contains(appFolder)) return false;
+        return helperFolder.Length > appFolder.Length && helperFolder.StartsWith(appFolder + "\\", StringComparison.Ordinal);
+
+        static string FolderOf(string path) => path.LastIndexOf('\\') is var end and > 0 ? path[..end] : "";
+    }
+
+    /// <summary>Everything of an app's that's running: its own programs and its helpers',
+    /// including a helper that isn't below it in the process tree.</summary>
+    List<Proc> OwnProcs(Facts f) => f.Helpers.Count == 0 ? f.Procs
+        : [.. f.Procs, .. f.Helpers.SelectMany(h => facts.GetValueOrDefault(h)?.Procs ?? [])];
 
     Snapshot Build(bool canReadFirewall, Dictionary<Capability, bool> globallyOn)
     {
@@ -428,6 +512,8 @@ public sealed class Model
         // Running: anything of the app's running right now, its service included.
         var runningServices = f.Services.Where(s => s.Running).ToList();
         var running = f.Procs.Count > 0 || runningServices.Count > 0;
+        var enabledItems = f.Startup.Where(e => e.Enabled).ToList();
+        var enabledTasks = enabledItems.Select(e => e.Item).OfType<StartupItem.Scheduled>().ToList();
         string help;
         if (running)
         {
@@ -437,6 +523,8 @@ public sealed class Model
             help = $"{name} is running ({string.Join(" and ", parts)}). Switch off to stop it, everything it started, and its service.";
             if (runningServices.Count > 0)
                 help += " The service can start again with Windows or when the app asks; switch Service off to keep it stopped.";
+            if (enabledTasks.Count > 0)
+                help += " A scheduled task can start it again; switch Startup off as well to keep it stopped.";
         }
         else
         {
@@ -447,14 +535,13 @@ public sealed class Model
         // Packaged services let any user stop them; others need admin.
         cells[Pane.Running] = new Cell(running, false, running || packaged, runningServices.Any(s => !s.Packaged), false, help);
 
-        // Startup: opening at sign-in, as Task Manager's Startup apps list shows it.
-        var enabledItems = f.Startup.Where(e => e.Enabled).ToList();
+        // Startup: opening at sign-in, as Task Manager's Startup apps list shows it, or
+        // started in the background by a scheduled task, which that list leaves out.
         var opensAtSignIn = enabledItems.Count > 0;
-        help = opensAtSignIn ? $"{name} opens when you sign in. Switch off to stop that."
-            : f.Startup.Count > 0 ? $"{name} doesn't open when you sign in. Switch on to let it again."
-            : $"{name} has no startup entry.";
+        var tasks = f.Startup.Select(e => e.Item).OfType<StartupItem.Scheduled>().ToList();
+        help = StartupHelp(name, f.Startup.Count, enabledItems.Count, tasks.Select(t => t.Name).ToList(), enabledTasks.Count);
         cells[Pane.Startup] = new Cell(opensAtSignIn, false, f.Startup.Count > 0,
-            enabledItems.Any(e => e.Item is StartupItem.Run { Machine: true }), false, help);
+            enabledItems.Any(e => MachineStartupOp(e.Item, false) is not null), false, help);
 
         // Service: whether a Windows service the app installed may run. Task Manager's
         // Startup apps list leaves these out. Off once switched off: Revoke stops it, and
@@ -595,6 +682,24 @@ public sealed class Model
             RoleOf(client));
     }
 
+    /// <summary>What the Startup switch says. A scheduled task starts an app with no window,
+    /// at sign-in or on a timer, so it's named apart from opening at sign-in.</summary>
+    internal static string StartupHelp(string name, int items, int enabled, IReadOnlyList<string> tasks, int enabledTasks)
+    {
+        if (items == 0) return $"{name} has no startup entry.";
+        var task = tasks.Count == 1 ? $"a scheduled task ({tasks[0]})" : $"scheduled tasks ({List(tasks)})";
+        if (enabledTasks > 0)
+        {
+            return enabled > enabledTasks
+                ? $"{name} opens when you sign in, and Windows also starts it in the background with {task}. Switch off to stop both."
+                : $"Windows starts {name} in the background with {task}, at sign-in or on a timer, even after it's stopped. Switch off to disable {(tasks.Count == 1 ? "the task" : "the tasks")}.";
+        }
+        if (enabled > 0) return $"{name} opens when you sign in. Switch off to stop that.";
+        return tasks.Count == items
+            ? $"{name}'s {(tasks.Count == 1 ? $"scheduled task ({tasks[0]}) is" : $"scheduled tasks ({List(tasks)}) are")} switched off. Switch on to let Windows start it in the background again."
+            : $"{name} doesn't open when you sign in. Switch on to let it again.";
+    }
+
     /// <summary>"claude:// links", "codex:// links and .csv and .skill files".</summary>
     static string WaysToOpen(Facts f)
     {
@@ -624,9 +729,14 @@ public sealed class Model
         // outside its WindowsApps folder. Known CLIs gather their dedicated executables.
         var programs = (client.Kind is ClientKind.Package or ClientKind.Cli ? packagePrograms : Client.Expand(client.Id))
             .Concat(helpers.SelectMany(h => Client.Expand(h.Id)));
+        // Never a program that's part of Windows. A packaged app's processes include
+        // Windows' own (RuntimeBroker.exe, dllhost.exe) running with the app's identity,
+        // and a firewall rule names a program by its path, so it would cover every other
+        // app's too.
         return programs
             .Where(Firewall.IsExecutable)
             .Where(path => !AgentCli.IsSharedInterpreter(path))
+            .Where(path => !path.StartsWith(WindowsFolder + "\\", StringComparison.OrdinalIgnoreCase))
             .Where(File.Exists)
             .Select(Firewall.LongProgramPath)
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -764,16 +874,17 @@ public sealed class Model
                 return $"Opened {name}";
 
             case Pane.Startup:
+                if (Settings.KeepTasksOff.Remove(client.Key)) Settings.Save();
                 var ops = new List<ElevatedOp>();
                 foreach (var entry in f.Startup)
                 {
-                    if (entry.Item is StartupItem.Run { Machine: true } run)
-                        ops.Add(new ElevatedOp.SetMachineStartup(run.Wow64, run.Name, true));
-                    else
-                        Startup.Set(entry.Item, true);
+                    if (MachineStartupOp(entry.Item, true) is { } op) ops.Add(op);
+                    else Startup.Set(entry.Item, true);
                 }
                 if (Elevated.Run(ops) is { } error) throw new InvalidOperationException(error);
-                return $"{name} opens when you sign in again";
+                return f.Startup.All(e => e.Item is StartupItem.Scheduled)
+                    ? $"{name}'s scheduled task can start it again"
+                    : $"{name} opens when you sign in again";
 
             case Pane.Service:
                 foreach (var service in f.Services) Settings.KeepStopped.Remove(service.Name);
@@ -1061,6 +1172,7 @@ public sealed class Model
         var serviceStarts = new List<(string, int)>();
         var keepStopped = new List<string>();
         var blockLinks = new List<string>();
+        var keepTasksOff = new List<string>();
         var killed = 0;
         var killedFor = new HashSet<Client>();
         var taken = panes.ToList();
@@ -1074,12 +1186,15 @@ public sealed class Model
                 AllowancesFor(Pane.Network).ContainsKey(client.Key), AllowancesFor(Pane.Internet).ContainsKey(client.Key),
                 Settings.LimitsInternetOnRevoke(client.Key) && ProgramsOf(client, f).Count > 0, IsInternetLimited(client));
             taken = taken.Union(also).ToList();
-            foreach (var pane in panes.Union(also))
+            // Startup goes first: a scheduled task that tries again every minute, like
+            // T3 Code's service, mustn't start the app between stopping it and switching
+            // the task off.
+            foreach (var pane in panes.Union(also).OrderBy(p => p == Pane.Startup ? 0 : 1))
             {
                 switch (pane)
                 {
                     case Pane.Running:
-                        var (n, errs) = Processes.KillTree(f.Procs, self);
+                        var (n, errs) = Processes.KillTree(OwnProcs(f), self);
                         killed += n;
                         if (n > 0) killedFor.Add(client);
                         errors.AddRange(errs.Select(e => $"{name}: {e}"));
@@ -1091,11 +1206,14 @@ public sealed class Model
                         break;
 
                     case Pane.Startup:
+                        // An app can register its task again, switched on, as an update of
+                        // T3 Code's service does; Revoke then switches it off again.
+                        if (f.Startup.Any(e => e.Item is StartupItem.Scheduled)) keepTasksOff.Add(client.Key);
                         foreach (var entry in f.Startup.Where(e => e.Enabled))
                         {
-                            if (entry.Item is StartupItem.Run { Machine: true } run)
+                            if (MachineStartupOp(entry.Item, false) is { } op)
                             {
-                                ops.Add(new ElevatedOp.SetMachineStartup(run.Wow64, run.Name, false));
+                                ops.Add(op);
                                 continue;
                             }
                             try { Startup.Set(entry.Item, false); }
@@ -1157,10 +1275,11 @@ public sealed class Model
             }
         }
 
-        if (keepStopped.Count > 0 || blockLinks.Count > 0)
+        if (keepStopped.Count > 0 || blockLinks.Count > 0 || keepTasksOff.Count > 0)
         {
             Settings.KeepStopped.UnionWith(keepStopped);
             Settings.BlockLinks.UnionWith(blockLinks);
+            Settings.KeepTasksOff.UnionWith(keepTasksOff);
             try { Settings.Save(); }
             catch (IOException e) { errors.Add(e.Message); }
         }
@@ -1305,29 +1424,37 @@ public sealed class Model
         var now = DateTimeOffset.Now;
         var alive = procs.Select(p => (p.Pid, p.Started)).ToHashSet();
         var quit = new List<Row>();
+        var ended = new List<Client>();
+        var seen = new HashSet<Client>();
 
         foreach (var row in Snapshot.Watched)
         {
-            var own = facts.GetValueOrDefault(row.Client)?.Procs ?? [];
+            var rowFacts = facts.GetValueOrDefault(row.Client);
+            var own = rowFacts is null ? [] : OwnProcs(rowFacts);
             var roots = own.Select(p => p.Pid).ToHashSet();
             var below = Processes.Descendants(procs, roots);
             var watch = watches.TryGetValue(row.Client, out var w) ? w : watches[row.Client] = new Watch();
+            var tree = procs.Where(p => roots.Contains(p.Pid) || below.Contains(p.Pid)).ToList();
+            var closes = Settings.ShouldRevoke(row.Client, row.Publisher, RevocationTrigger.CloseTrigger);
+            watch.Publisher = row.Publisher;
+            watch.Closes = closes;
+            seen.Add(row.Client);
 
-            if (Settings.ShouldRevoke(row.Client, row.Publisher, RevocationTrigger.CloseTrigger) && watch.Closed(own.Count > 0, row.HasWindow))
+            if (closes && watch.Closed(own.Count > 0, row.HasWindow))
             {
-                if (own.Count == 0)
-                {
-                    // It quit. Whatever it started that's still running was left behind.
-                    orphans.AddRange(watch.Tree.Where(p => alive.Contains((p.Pid, p.Started))));
-                }
+                // It quit, if nothing of its own is left. Whatever it started that's still
+                // running was left behind.
+                if (own.Count == 0) orphans.AddRange(watch.Tree.Where(p => alive.Contains((p.Pid, p.Started))));
                 due.Add((row.Client, "its last window closed"));
             }
-            watch.Tree = procs.Where(p => roots.Contains(p.Pid) || below.Contains(p.Pid)).ToList();
+            watch.Tree = tree;
 
             // An app that had a window open and isn't running any more quit, or was stopped.
             var running = own.Count > 0;
             if (running && row.HasWindow) watch.Opened = true;
             if (watch.WasRunning && !running && watch.Opened) quit.Add(row);
+            // A CLI has no window to close. Once it stops running, that was its close.
+            if (watch.WasRunning && !running && !watch.Opened && row.Client.IsCli && closes) ended.Add(row.Client);
             if (!running)
             {
                 watch.Opened = false;
@@ -1342,9 +1469,26 @@ public sealed class Model
             }
         }
 
+        // An app with nothing to show but its processes (no links, no startup entry) has
+        // no row once it quits. What it left running is still there to stop.
+        foreach (var (client, watch) in watches.Where(pair => !seen.Contains(pair.Key)).ToList())
+        {
+            // Not one that's still running without a row of its own: no longer watched,
+            // or another app's helper now.
+            if (facts.GetValueOrDefault(client) is { Procs.Count: > 0 } || !Settings.IsWatched(client, watch.Publisher))
+            {
+                watches.Remove(client);
+                continue;
+            }
+            if (watch.Closes && watch.Closed(running: false, hasWindow: false))
+                orphans.AddRange(watch.Tree.Where(p => alive.Contains((p.Pid, p.Started))));
+            watches.Remove(client);
+        }
+
         Activity? activity = KeepServicesStopped() ?? KeepServicesOnDemand();
         activity = StopServicesWithoutApp() ?? activity;
         activity = KeepLinksBlocked() ?? activity;
+        activity = KeepTasksOff(now) ?? activity;
         activity = KeepFirewallBlocks() ?? activity;
         if (orphans.Count > 0)
         {
@@ -1362,7 +1506,51 @@ public sealed class Model
                 limitRetry[client] = now.AddMinutes(5);
         }
         foreach (var row in quit) activity = AppQuit(row) ?? activity;
+        // Links only: nothing should open a CLI nobody's using, but its scheduled task may
+        // be the person's own, run on a timer, and each run ends by itself.
+        foreach (var client in ended) activity = Revoke([client], [Pane.Links], "it stopped running", allowAdmin: false);
         return activity;
+    }
+
+    /// <summary>The change that switches a startup entry for every user, which needs admin
+    /// rights. Null for an entry this user can switch.</summary>
+    static ElevatedOp? MachineStartupOp(StartupItem item, bool enabled) => item switch
+    {
+        StartupItem.Run { Machine: true } run => new ElevatedOp.SetMachineStartup(run.Wow64, run.Name, enabled),
+        StartupItem.Shortcut { Machine: true } shortcut => new ElevatedOp.SetMachineStartup(false, shortcut.Name, enabled, Folder: true),
+        _ => null,
+    };
+
+    /// <summary>
+    /// Switches off again the scheduled tasks of apps whose Startup is off in Revoke, when
+    /// a task is registered again: registering replaces the task, switched on. Tasks are
+    /// read once a minute, so this follows within a minute. Needs no admin rights.
+    /// </summary>
+    Activity? KeepTasksOff(DateTimeOffset now)
+    {
+        if (Settings.KeepTasksOff.Count == 0 || tasksRetry > now) return null;
+        var retaken = new List<string>();
+        var failed = false;
+        foreach (var (client, f) in facts)
+        {
+            if (!Settings.KeepTasksOff.Contains(client.Key)) continue;
+            foreach (var entry in f.Startup.Where(e => e.Enabled && e.Item is StartupItem.Scheduled))
+            {
+                try
+                {
+                    Startup.Set(entry.Item, false);
+                    retaken.Add(f.Name ?? FallbackName(client));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { failed = true; }
+            }
+        }
+        // Not on every tick, while Task Scheduler refuses.
+        if (failed) tasksRetry = now.AddMinutes(1);
+        if (retaken.Count == 0) return null;
+        Refresh(force: true);
+        var names = retaken.Distinct().ToList();
+        return LastActivity = Activity.Now(
+            $"{List(names)} registered {(names.Count == 1 ? "its" : "their")} scheduled task again, so Revoke switched it off. Switch Startup on to allow it");
     }
 
     /// <summary>

@@ -318,8 +318,10 @@ public sealed class HelperPolicy
         name is not null && services.TryGetValue(name, out var service) && Watched(service.Program)
             ? null : "not a watched developer's service";
 
+    /// <summary>Run values only. A shortcut in the shared Startup folder would have to be
+    /// resolved here, as SYSTEM, to know whose it is, so those get the UAC prompt.</summary>
     string? MachineStartup(ElevatedOp.SetMachineStartup m) =>
-        m.Name is not null && machineStartup.TryGetValue((m.Wow64, m.Name), out var program) && Watched(program)
+        m.Name is not null && !m.Folder && machineStartup.TryGetValue((m.Wow64, m.Name), out var program) && Watched(program)
             ? null : "not a watched developer's startup entry";
 
     bool Watched(string program) => Settings.WatchedByDefault(Client.FromPath(program), publisherOf(program) ?? "");

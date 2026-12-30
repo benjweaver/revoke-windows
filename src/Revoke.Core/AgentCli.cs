@@ -68,6 +68,21 @@ public sealed record AgentCli(
         "/usr/local/caskroom/",
     ];
 
+    /// <summary>
+    /// Folders under T3 Code's tools folder (%USERPROFILE%\.t3\tools\&lt;name&gt;) that hold
+    /// another agent's CLI rather than a tool of T3 Code's own: the Codex and Antigravity
+    /// copies T3 Code manages itself, and agents it installs from the ACP registry, under
+    /// their registry IDs. Each belongs to its own CLI's row, so it gets that CLI's name
+    /// and hosts. Registry agents Revoke doesn't know stay in T3 Code's row.
+    /// </summary>
+    static readonly string[] T3ManagedAgents =
+    [
+        "antigravity-acp", "claude-acp", "codex", "codex-acp", "cursor", "devin", "factory-droid",
+        "gemini", "github-copilot-cli", "grok-build", "kiro", "muse-code", "opencode", "opencode-v2", "pi-acp",
+    ];
+
+    static string[] T3Tools(params string[] names) => [.. names.Select(name => $"/.t3/tools/{name}/")];
+
     public static readonly IReadOnlyList<AgentCli> All =
     [
         new(
@@ -80,7 +95,7 @@ public sealed record AgentCli(
             VendorOverride: null,
             Aliases: ["com.t3tools.t3code"],
             PathMarkers: ["/.t3/runtime/", "/.t3/bin/t3", "/.t3/tools/", "/programs/t3code/", "/t3code/t3 code", "/t3code/resources/"],
-            ExcludedPathMarkers: ["/.t3/tools/antigravity-acp/", "/t3code-dev/", "t3 code (dev)", "uninstall"],
+            ExcludedPathMarkers: [.. T3Tools(T3ManagedAgents), "/t3code-dev/", "t3 code (dev)", "uninstall"],
             CommandNames: ["t3"],
             LocalBinOnlyNames: [],
             ScriptMarkers: ["/.t3/runtime/", "/.t3/bin/t3", "/.t3/tools/", "apps/server/dist/bin.mjs", "/node_modules/t3/"],
@@ -95,11 +110,11 @@ public sealed record AgentCli(
             HasDesktopApp: false,
             VendorOverride: "anthropic",
             Aliases: ["com.anthropic.claude-code"],
-            PathMarkers: ["/.local/share/claude/versions/", "/@anthropic-ai/claude-code/", "/claude-agent-acp/", "/winget/packages/anthropic.claudecode_"],
+            PathMarkers: ["/.local/share/claude/versions/", "/@anthropic-ai/claude-code/", "/claude-agent-acp/", "/winget/packages/anthropic.claudecode_", .. T3Tools("claude-acp")],
             ExcludedPathMarkers: ["/claude/claude-code/", "/claude-data/claude_"],
             CommandNames: ["claude", "claude-agent-acp"],
             LocalBinOnlyNames: [],
-            ScriptMarkers: ["/@anthropic-ai/claude-code/", "/.local/share/claude/versions/", "/claude-agent-acp/"],
+            ScriptMarkers: ["/@anthropic-ai/claude-code/", "/.local/share/claude/versions/", "/claude-agent-acp/", .. T3Tools("claude-acp")],
             ScriptCommandNames: ["claude", "claude-agent-acp"],
             PublisherPrefixes: []),
         new(
@@ -111,11 +126,11 @@ public sealed record AgentCli(
             HasDesktopApp: false,
             VendorOverride: null,
             Aliases: [],
-            PathMarkers: ["/.codex/", "/@openai/codex/", "/@agentclientprotocol/codex-acp/", "/programs/openai/codex/", "/openai/codex/bin/"],
+            PathMarkers: ["/.codex/", "/@openai/codex/", "/@agentclientprotocol/codex-acp/", "/programs/openai/codex/", "/openai/codex/bin/", .. T3Tools("codex", "codex-acp")],
             ExcludedPathMarkers: [],
             CommandNames: ["codex", "codex-code-mode-host", "codex-exec-server", "codex-acp", "codex-command-runner"],
             LocalBinOnlyNames: [],
-            ScriptMarkers: ["/@openai/codex/", "/.codex/", "/@agentclientprotocol/codex-acp/"],
+            ScriptMarkers: ["/@openai/codex/", "/.codex/", "/@agentclientprotocol/codex-acp/", .. T3Tools("codex", "codex-acp")],
             ScriptCommandNames: ["codex", "codex-acp"],
             PublisherPrefixes: []),
         new(
@@ -143,11 +158,11 @@ public sealed record AgentCli(
             HasDesktopApp: false,
             VendorOverride: null,
             Aliases: [],
-            PathMarkers: ["/.local/share/cursor-agent/", "/.cursor-agents/", "/dist-package/cursor-agent", "/appdata/local/cursor-agent/"],
+            PathMarkers: ["/.local/share/cursor-agent/", "/.cursor-agents/", "/dist-package/cursor-agent", "/appdata/local/cursor-agent/", .. T3Tools("cursor")],
             ExcludedPathMarkers: [],
             CommandNames: ["cursor-agent"],
             LocalBinOnlyNames: [],
-            ScriptMarkers: ["/.local/share/cursor-agent/", "/.cursor-agents/", "/dist-package/cursor-agent", "/appdata/local/cursor-agent/"],
+            ScriptMarkers: ["/.local/share/cursor-agent/", "/.cursor-agents/", "/dist-package/cursor-agent", "/appdata/local/cursor-agent/", .. T3Tools("cursor")],
             ScriptCommandNames: ["cursor-agent"],
             PublisherPrefixes: []),
         new(
@@ -159,11 +174,11 @@ public sealed record AgentCli(
             HasDesktopApp: false,
             VendorOverride: null,
             Aliases: [],
-            PathMarkers: ["/.grok/agent-host-daemon", "/.grok/build-desktop", "/@xai-official/grok/"],
+            PathMarkers: ["/.grok/agent-host-daemon", "/.grok/build-desktop", "/@xai-official/grok/", .. T3Tools("grok-build")],
             ExcludedPathMarkers: ["/programs/cursor/", "/cursor/resources/"],
             CommandNames: ["grok", "grok-cli", "grok-build"],
             LocalBinOnlyNames: [],
-            ScriptMarkers: ["/.grok/agent-host-daemon", "/.grok/build-desktop", "/@xai-official/grok/"],
+            ScriptMarkers: ["/.grok/agent-host-daemon", "/.grok/build-desktop", "/@xai-official/grok/", .. T3Tools("grok-build")],
             ScriptCommandNames: ["grok", "grok-cli", "grok-build"],
             PublisherPrefixes: []),
         new(
@@ -175,11 +190,11 @@ public sealed record AgentCli(
             HasDesktopApp: false,
             VendorOverride: null,
             Aliases: [],
-            PathMarkers: ["/.copilot/", "/copilot-cli/", "/@github/copilot/"],
+            PathMarkers: ["/.copilot/", "/copilot-cli/", "/@github/copilot/", "/@github/copilot-win32-", .. T3Tools("github-copilot-cli")],
             ExcludedPathMarkers: [],
             CommandNames: ["copilot"],
             LocalBinOnlyNames: [],
-            ScriptMarkers: ["/.copilot/", "/copilot-cli/", "/@github/copilot/"],
+            ScriptMarkers: ["/.copilot/", "/copilot-cli/", "/@github/copilot/", "/@github/copilot-win32-", .. T3Tools("github-copilot-cli")],
             ScriptCommandNames: ["copilot"],
             PublisherPrefixes: []),
         new(
@@ -191,11 +206,11 @@ public sealed record AgentCli(
             HasDesktopApp: false,
             VendorOverride: null,
             Aliases: [],
-            PathMarkers: ["/.kiro/", "/kirocli/"],
+            PathMarkers: ["/.kiro/", "/kirocli/", .. T3Tools("kiro")],
             ExcludedPathMarkers: [],
             CommandNames: ["kiro-cli"],
             LocalBinOnlyNames: [],
-            ScriptMarkers: ["/.kiro/", "/kirocli/"],
+            ScriptMarkers: ["/.kiro/", "/kirocli/", .. T3Tools("kiro")],
             ScriptCommandNames: ["kiro-cli"],
             PublisherPrefixes: []),
         new(
@@ -207,11 +222,11 @@ public sealed record AgentCli(
             HasDesktopApp: false,
             VendorOverride: null,
             Aliases: [],
-            PathMarkers: ["/.opencode/", "/opencode-ai/"],
+            PathMarkers: ["/.opencode/", "/opencode-ai/", .. T3Tools("opencode", "opencode-v2")],
             ExcludedPathMarkers: ["/programs/opencode/", "/programs/opencode desktop/", "/opencode desktop/"],
             CommandNames: ["opencode"],
             LocalBinOnlyNames: [],
-            ScriptMarkers: ["/.opencode/", "/opencode-ai/"],
+            ScriptMarkers: ["/.opencode/", "/opencode-ai/", .. T3Tools("opencode", "opencode-v2")],
             ScriptCommandNames: ["opencode"],
             PublisherPrefixes: []),
         new(
@@ -223,7 +238,7 @@ public sealed record AgentCli(
             HasDesktopApp: false,
             VendorOverride: null,
             Aliases: [],
-            PathMarkers: ["/pi-coding-agent/", "/.pi/", "/pi-acp/"],
+            PathMarkers: ["/pi-coding-agent/", "/.pi/", "/pi-acp/", .. T3Tools("pi-acp")],
             ExcludedPathMarkers: [],
             CommandNames: ["pi-acp"],
             LocalBinOnlyNames: [],
@@ -239,11 +254,11 @@ public sealed record AgentCli(
             HasDesktopApp: false,
             VendorOverride: null,
             Aliases: [],
-            PathMarkers: ["/.muse/"],
+            PathMarkers: ["/.muse/", .. T3Tools("muse-code")],
             ExcludedPathMarkers: [],
             CommandNames: ["muse"],
             LocalBinOnlyNames: [],
-            ScriptMarkers: ["/.muse/"],
+            ScriptMarkers: ["/.muse/", .. T3Tools("muse-code")],
             ScriptCommandNames: ["muse"],
             PublisherPrefixes: []),
         new(
@@ -271,11 +286,11 @@ public sealed record AgentCli(
             HasDesktopApp: false,
             VendorOverride: null,
             Aliases: [],
-            PathMarkers: ["/.devin/", "/devin-cli/"],
+            PathMarkers: ["/.devin/", "/devin-cli/", .. T3Tools("devin")],
             ExcludedPathMarkers: [],
             CommandNames: ["devin"],
             LocalBinOnlyNames: [],
-            ScriptMarkers: ["/.devin/", "/devin-cli/"],
+            ScriptMarkers: ["/.devin/", "/devin-cli/", .. T3Tools("devin")],
             ScriptCommandNames: ["devin"],
             PublisherPrefixes: []),
         new(
@@ -287,11 +302,11 @@ public sealed record AgentCli(
             HasDesktopApp: false,
             VendorOverride: null,
             Aliases: [],
-            PathMarkers: ["/@google/gemini-cli/", "/.gemini/"],
+            PathMarkers: ["/@google/gemini-cli/", "/.gemini/", .. T3Tools("gemini")],
             ExcludedPathMarkers: [],
             CommandNames: ["gemini"],
             LocalBinOnlyNames: [],
-            ScriptMarkers: ["/@google/gemini-cli/", "/.gemini/"],
+            ScriptMarkers: ["/@google/gemini-cli/", "/.gemini/", .. T3Tools("gemini")],
             ScriptCommandNames: ["gemini"],
             PublisherPrefixes: []),
         new(
@@ -303,11 +318,11 @@ public sealed record AgentCli(
             HasDesktopApp: false,
             VendorOverride: null,
             Aliases: [],
-            PathMarkers: ["/.factory/"],
+            PathMarkers: ["/.factory/", .. T3Tools("factory-droid")],
             ExcludedPathMarkers: [],
             CommandNames: [],
             LocalBinOnlyNames: ["droid"],
-            ScriptMarkers: ["/.factory/"],
+            ScriptMarkers: ["/.factory/", .. T3Tools("factory-droid")],
             ScriptCommandNames: [],
             PublisherPrefixes: []),
     ];
@@ -426,7 +441,10 @@ public sealed record AgentCli(
                 matched.Add(cli.Id);
                 continue;
             }
-            if (interpreter && arguments is { Count: > 1 } && cli.MatchesArguments(arguments))
+            // Not an interpreter that's itself part of something this CLI leaves out: the
+            // node.exe Grok Build ships runs the app's agent host, whose arguments name
+            // ~/.grok, and that's the app's, not the Grok CLI.
+            if (interpreter && arguments is { Count: > 1 } && !cli.IsExcluded(normalized!) && cli.MatchesArguments(arguments))
             {
                 matched.Add(cli.Id);
             }
@@ -622,6 +640,16 @@ public sealed record AgentCli(
             case "cli:droid":
                 Add(userProfile, @".factory\bin");
                 break;
+        }
+        // The copies T3 Code manages or installs from the ACP registry.
+        if (ById.TryGetValue(cliId, out var cli) && !cliId.Equals("cli:t3", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var marker in cli.PathMarkers.Where(m => m.StartsWith("/.t3/tools/", StringComparison.Ordinal)))
+            {
+                var relative = marker.Trim('/').Replace('/', '\\');
+                if (CombineIfSet(userProfile, relative) is { } path && Directory.Exists(path) && !dirs.Contains(path, StringComparer.OrdinalIgnoreCase))
+                    dirs.Add(path);
+            }
         }
         return dirs;
     }

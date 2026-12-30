@@ -74,7 +74,7 @@ public static partial class AdminChanges
                 break;
 
             case ElevatedOp.SetMachineStartup m:
-                using (var key = Registry.LocalMachine.CreateSubKey(Startup.ApprovedKey(m.Wow64)))
+                using (var key = Registry.LocalMachine.CreateSubKey(Startup.ApprovedKey(m.Wow64, m.Folder)))
                     key.SetValue(m.Name, Startup.Approval(m.Enabled), RegistryValueKind.Binary);
                 break;
 
