@@ -7,6 +7,8 @@ from its section below.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
 ### Added
 
 - The Startup switch covers scheduled tasks that start a watched app in the background,
@@ -394,6 +396,7 @@ from its section below.
 - Apps signed by Anthropic and OpenAI are watched by default.
 - A one-line install, update and uninstall in PowerShell.
 
+[0.8.0]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.8.0
 [0.7.0]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.7.0
 [0.6.1]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.6.1
 [0.6.0]: https://github.com/benjweaver/revoke-windows/releases/tag/v0.6.0
